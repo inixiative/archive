@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "@inixiative/agent-session": "^0.23.1",
-    "@inixiative/signet": "^0.30.0",
+    "@inixiative/signet": "^0.31.0",
     "@prisma/client": "^6.6.0",
     "js-tiktoken": "1.0.21",
     "prisma": "^6.6.0",
