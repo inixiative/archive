@@ -7,3 +7,5 @@ data/
 
 .worktrees/
 /tmp/*
+/docs/standards/
+/.claude/skills/inixiative-*/
