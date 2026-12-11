@@ -398,11 +398,29 @@ test('a collected Muse session is personal: planned without a model call, publis
       (a) => a.sessionId === ROOT,
     );
     expect(captured).toMatchObject({ source: 'muse' });
-    const tools = (await store.read(captured!.id))!.snapshot.entries.filter((e) =>
-      e.kind.startsWith('tool-'),
-    );
+    const { snapshot } = (await store.read(captured!.id))!;
+    const tools = snapshot.entries.filter((e) => e.kind.startsWith('tool-'));
     expect(tools).toEqual([]);
     expect(await planSession(archive, model, captured!.id)).toMatchObject({ status: 'valid' });
+    // A related session can make this plan due without adding an entry.
+    expect(await planSession(archive, model, captured!.id)).toMatchObject({
+      status: 'valid',
+      calls: 0,
+    });
+    const next = {
+      ...snapshot.entries[0],
+      id: 'follow-up',
+      sourceRef: 'follow-up',
+      text: 'One more question',
+    };
+    await store.capture(
+      { ...snapshot, capturedAt: snapshot.capturedAt + 1, entries: [...snapshot.entries, next] },
+      { previousDigest: (await store.head(captured!.id))!.digest },
+    );
+    expect(await planSession(archive, model, captured!.id)).toMatchObject({
+      status: 'valid',
+      calls: 0,
+    });
     const parts = await store.list({ exempt: 'include', parts: 'only' });
     expect(parts.flatMap((p) => p.routedTo ?? [])).toEqual([]);
     expect(

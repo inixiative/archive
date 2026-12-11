@@ -64,6 +64,24 @@ const model: SuggestModel = {
   },
 };
 
+test('an empty capture waits outside the routing limit until its first entry arrives', async () => {
+  const store = await freshStore();
+  await store.setProjectMap(map);
+  const empty = await store.capture(session('empty', 0), { cwd: '/w/template' });
+  const tools = session('tool-only', 1);
+  tools.entries[0]!.kind = 'tool-result';
+  await store.capture(tools, { cwd: '/w/template' });
+  const next = await store.capture(session('next', 2), { cwd: '/w/template' });
+  for (const unplanned of [false, true]) {
+    expect(await store.routingDue({ limit: 1, unplanned })).toMatchObject([{ archiveId: next.id }]);
+  }
+  await store.capture(session('empty', 1), { cwd: '/w/template' });
+  expect(await store.routingDue({ limit: 1 })).toMatchObject([{ archiveId: empty.id }]);
+  tools.entries[0]!.text = 'The user answered: "Keep it?"="Yes"';
+  await store.capture(tools, { cwd: '/w/template' });
+  expect(await store.routingDue({ limit: 10 })).toHaveLength(3);
+});
+
 test('due sessions: unplanned now; with new entries once paused or an hour (staggered) after their plan; subagents after their parent; never runs or parts', async () => {
   const store = await freshStore();
   await store.setProjectMap(map);

@@ -68,7 +68,7 @@ import {
   sessionDigest,
 } from './suggest';
 import { archiveReferences } from './tags';
-import { withoutToolActivity } from './tool-activity';
+import { TOOL_ACTIVITY_KINDS, withoutToolActivity } from './tool-activity';
 
 export {
   type ArchiveFilter,
@@ -95,6 +95,11 @@ const summarize = (snapshot: ArchiveSnapshot, settings: ArchiveSettings) => {
   return {
     ...metadata,
     capturedTags: tags,
+    // A tool result can still contain a person's reply. Use the planner's own strip.
+    onlyToolActivity:
+      entries.length > 0 &&
+      entries.every((entry) => TOOL_ACTIVITY_KINDS.some((kind) => entry.kind === kind)) &&
+      !withoutToolActivity(snapshot, settings.integrations).snapshot.entries.length,
     entries: entries.length,
     models: [...models.values()],
     references: archiveReferences(snapshot, settings.integrations),
@@ -197,7 +202,12 @@ type ArchiveRow = {
  * what a person applied or removed: their edits always win.
  */
 const listing = (row: ArchiveRow, filter: ArchiveFilter) => {
-  const { capturedTags: _, session: __, ...summary } = row.summary as Summary;
+  const {
+    capturedTags: _,
+    session: __,
+    onlyToolActivity: ___,
+    ...summary
+  } = row.summary as Summary;
   // Suggestions describe one digest; once the session moves on they no longer apply.
   const suggestion = row.suggestion?.digest === row.digest ? row.suggestion : null;
   const removed = new Set(row.tagEdits.filter((e) => !e.added).map((e) => e.tag));
@@ -2507,6 +2517,8 @@ export class ArchiveStore {
     const due: { archiveId: string; capturedAt: number; depth: number; reason: string }[] = [];
     for (const row of rows) {
       const summary = row.summary as Summary;
+      // The first entry makes an empty capture eligible, without using a slot on every wake.
+      if (summary.entries === 0 || summary.onlyToolActivity) continue;
       const lineage = summary.lineage;
       if (lineage?.kind === 'part') continue;
       const view = listing({ ...row, suggestion: null }, { exempt: 'include' })[0]!;

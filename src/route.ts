@@ -871,14 +871,32 @@ export async function planSession(
     by: model.model,
     ...(sensitivity ? { checked: sensitivityKey(model.model) } : {}),
   };
+  if (!input.entries.length) {
+    if (!input.prior) return { status: 'stale', input, calls: 0 };
+    // Reapply the prior plan when a decision or related session changed.
+    const proposal = { parts: [], prune: [], redactions: [], rationale: '' };
+    return {
+      ...(await archive.recordPlan({ ...base, proposal, ...recordOptions })),
+      input,
+      calls: 0,
+    };
+  }
   // Muse is personal only: no tokens are spent and no part is offered anywhere.
   if (alwaysPersonal(input.session)) {
-    if (!input.entries.length && input.prior) return { status: 'stale', input };
-    const parts = input.entries.length
-      ? [{ from: 0, to: input.entries.length - 1, organizations: [], why: 'Muse is personal' }]
-      : [];
+    const parts = [
+      {
+        from: input.entries[0]!.index,
+        to: input.through,
+        organizations: [],
+        why: 'Muse is personal',
+      },
+    ];
     const proposal = { parts, prune: [], redactions: [], rationale: 'Muse sessions are personal' };
-    return { ...(await archive.recordPlan({ ...base, proposal, ...recordOptions })), input };
+    return {
+      ...(await archive.recordPlan({ ...base, proposal, ...recordOptions })),
+      input,
+      calls: 0,
+    };
   }
   // Nothing could reach an organization: no evidence, start directory, person's decision or
   // subagent for one. It holds as it is, and no tokens are spent on it.
@@ -898,13 +916,8 @@ export async function planSession(
         ...recordOptions,
       })),
       input,
+      calls: 0,
     };
-  if (!input.entries.length) {
-    if (!input.prior) return { status: 'stale', input };
-    // No new entries, yet due: a person's decision changed, so the plan is re-applied under it.
-    const proposal = { parts: [], prune: [], redactions: [], rationale: '' };
-    return { ...(await archive.recordPlan({ ...base, proposal, ...recordOptions })), input };
-  }
   let content: string;
   let tokens: TokenUsage | undefined;
   try {
