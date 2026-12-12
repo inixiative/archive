@@ -2,8 +2,13 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { publishArchive } from '../src/client';
-import { type Routing, sessionOrganizations } from '../src/config';
+import { publishArchive, syncArchives } from '../src/client';
+import {
+  type Routing,
+  routingSchema,
+  sessionDestinations,
+  sessionOrganizations,
+} from '../src/config';
 import { quotedOrigins } from '../src/import';
 import { type ArchiveEntry, archiveKey, archiveSnapshotSchema } from '../src/index';
 import {
@@ -19,6 +24,7 @@ import {
 import type { SuggestModel } from '../src/suggest';
 import { sweepDecisionRuns } from '../src/suggest-claude';
 import { freshStore } from './db';
+import { signetKingdom } from './kingdom';
 
 const sourceId = '1ae3ac76-faa8-4498-8072-425ab35f453c';
 const map = {
@@ -109,6 +115,104 @@ const parts = async (store: Awaited<ReturnType<typeof freshStore>>) =>
   (await store.list({ exempt: 'include', parts: 'only' }))
     .map((p) => ({ sessionId: p.sessionId, routedTo: p.routedTo, entries: p.entries }))
     .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+
+test('one approved Kingdom project receives only its own reviewed parts, with the shared UUID', async () => {
+  const { store } = await setup();
+  const shared = Bun.randomUUIDv7(),
+    resourceId = Bun.randomUUIDv7(),
+    integrationId = Bun.randomUUIDv7();
+  const directory = mkdtempSync(join(tmpdir(), 'linked-project-'));
+  const remote = await freshStore('remote');
+  const kingdom = signetKingdom({
+    libraries: [{ resourceId, integrationId, name: 'Archive' }],
+    execute: async ({ input }) =>
+      remote.capture(input.snapshot, { previousDigest: input.previousDigest ?? null }),
+  });
+  try {
+    const target = { organizationId: 'inixiative', integrationId, resourceId };
+    const destination = {
+      ...target,
+      kind: 'kingdom' as const,
+      url: kingdom.origin,
+      credentialFile: await kingdom.hold(directory),
+    };
+    const second = { ...destination, resourceId: Bun.randomUUIDv7() };
+    const live = routingSchema.parse({
+      ...routing,
+      cleanup: 'off',
+      organizations: [
+        { ...routing.organizations[0], kingdomProjects: { template: shared } },
+        routing.organizations[1],
+      ],
+      destinations: [destination, second],
+      publish: { ...target, projectIds: [shared] },
+    });
+    const archive: RoutingArchive = {
+      routingInput: (body) => store.routingInput(body.archiveId, live, body.key),
+      recordPlan: (body) => store.recordPlan(body, live),
+      routingDue: (body) => store.routingDue(body),
+    };
+    for (const projectId of ['template', 'json-rules']) {
+      const { id } = await store.capture(
+        session(
+          projectId,
+          [
+            { kind: 'user', text: 'Fix the routing test' },
+            call({ file_path: '/w/' + projectId + '/a.ts' }),
+            { kind: 'assistant', text: 'Done' },
+          ],
+          { projectId, tags: ['project:template', 'project:zealot'] },
+        ),
+        { cwd: '/w/' + projectId },
+      );
+      const { model } = scripted([plan([{ from: 0, to: 1, organizations: ['inixiative'] }])]);
+      expect((await planSession(archive, model, id)).parts).toHaveLength(1);
+      expect((await store.head(id))?.projectId).toBe(projectId);
+    }
+    const rows = await store.list({ parts: 'only', exempt: 'include' });
+    expect(rows).toHaveLength(2);
+    const selected = rows.find((r) => r.projectId === shared)!;
+    const other = rows.find((r) => r.projectId === 'json-rules')!;
+    expect(sessionDestinations(live, other)).toEqual([]);
+    expect(
+      sessionDestinations(live, { ...selected, routedTo: ['inixiative', 'userevidence'] }),
+    ).toEqual([]);
+    await expect(publishArchive(store, selected.id, second, live)).rejects.toThrow('outside');
+    await expect(publishArchive(store, other.id, destination, live)).rejects.toThrow('outside');
+    expect(await syncArchives(store, live)).toMatchObject([
+      { id: selected.id, status: 'published' },
+    ]);
+    expect(await syncArchives(store, live)).toMatchObject([
+      { id: selected.id, status: 'unchanged' },
+    ]);
+    expect(kingdom.executed).toHaveLength(1);
+    expect((await remote.read(selected.id))?.snapshot).toMatchObject({
+      projectId: shared,
+      tags: ['project:' + shared],
+    });
+    expect(await remote.head(other.id)).toBeUndefined();
+    expect(() =>
+      routingSchema.parse({
+        ...live,
+        organizations: [
+          { id: 'inixiative', projects: ['template'], kingdomProjects: { zealot: shared } },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      routingSchema.parse({
+        ...live,
+        organizations: [
+          ...live.organizations,
+          { id: 'third', projects: ['elsewhere'], kingdomProjects: { elsewhere: shared } },
+        ],
+      }),
+    ).toThrow();
+  } finally {
+    kingdom.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('the model’s plan parses from its answer; anything else holds', () => {
   expect(

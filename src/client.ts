@@ -130,18 +130,32 @@ export async function publishArchive(
 ) {
   const destination = archiveDestinationSchema.parse(input);
   // The go-live switch guards every publish, whoever calls.
-  if (routing.publish !== 'on') throw new Error('Publishing is off (routing.publish)');
+  if (routing.publish === 'off') throw new Error('Publishing is off (routing.publish)');
   const archive = await store.head(id);
   const listed = await store.listing(id);
   if (
     !archive ||
     'deleted' in archive ||
     !listed ||
-    !sessionOrganizations(routing, listed).includes(destination.organizationId)
+    !sessionDestinations(routing, listed).some(
+      (d) =>
+        d.organizationId === destination.organizationId &&
+        destinationIdentity(d) === destinationIdentity(destination),
+    )
   )
     throw new Error('Archive is outside the destination organization');
   // A raw capture its driver later stored itself stays local: the driver's version is the one that travels.
   if (archive.supersededBy) return { unchanged: true };
+  if (typeof routing.publish !== 'string') {
+    const parent = listed.partOf ? await store.head(listed.partOf) : undefined;
+    const owner = routing.organizations.find((o) => o.id === destination.organizationId);
+    if (
+      !parent?.projectId ||
+      'deleted' in parent ||
+      owner?.kingdomProjects?.[parent.projectId] !== listed.projectId
+    )
+      throw Error('The source collector is not linked to this shared project');
+  }
   // Only a part whose plan the sensitivity pass checked publishes, whichever client recorded it.
   if (!(await store.sensitivityChecked(id)))
     throw new Error('Not checked by the sensitivity pass: its plan records no check');
@@ -164,6 +178,8 @@ export async function publishArchive(
     });
     if (queued === null) continue;
     if (!queued) throw new Error('Pending archive is unavailable');
+    if (typeof routing.publish !== 'string' && queued.snapshot.projectId !== listed.projectId)
+      throw new Error('Pending revision belongs to a different project');
     const acknowledged = await ingest(
       destination,
       { previousDigest, snapshot: queued.snapshot },
@@ -272,7 +288,7 @@ export async function syncArchives(
   await store.releaseOutbox(routing.destinations.map(destinationIdentity));
   // With publishing off, nothing new goes out; only the leaked whole-session copies are deleted.
   const archives =
-    routing.publish === 'on' && !options.dryRun
+    routing.publish !== 'off' && !options.dryRun
       ? await store.list({ exempt: 'include', parts: 'include' })
       : [];
   for (const archive of archives) {

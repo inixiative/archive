@@ -77,6 +77,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
       url: { type: 'string' },
       kind: { type: 'string', default: 'archive' },
       'project-id': { type: 'string' },
+      'kingdom-project-id': { type: 'string' },
       'organization-id': { type: 'string' },
       project: { type: 'string', multiple: true },
       'integration-id': { type: 'string' },
@@ -165,7 +166,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
         'route --backfill [--dry-run]   (plan every session and print the plan against what destinations hold now) | route plans [--all] | route review --id ID | route reset --id ID\n' +
         'cleanup [ORG] [off|leaked|all] [--all-organizations]   (what sync deletes at destinations, default off; with ORG, that organization only; leaked or all for every organization needs --all-organizations) | sync --dry-run   (per destination, the ids cleanup would delete now)\n' +
         'personal-spans [hold|redact]   (career, investor or coworker talk found in a work part: hold, the default, keeps the whole part personal for route review; redact publishes it redacted)\n' +
-        'publish [on|off]   (the go-live switch: off, the default, plans sessions but publishes nothing new; deletes are cleanup settings)\n' +
+        'organizations link --id ORG --project-id LOCAL --kingdom-project-id UUID   (assign a collector to a shared project on reviewed parts)\n' +
+        'publish [on|off] | publish projects --organization-id ORG --integration-id ID --resource-id ID --project UUID ...   (on covers every organization, projects only the selected library and shared project IDs)\n' +
         'sync | routes   (the server publishes to, or previews, its destinations once)\n' +
         "settings [--capture-tool-calls-and-results true|false] [--capture-run-sessions true|false] [--retention-days N|off]   (read, or change, this Archive's settings)\n" +
         'maintenance status | maintenance reclaim   (compaction left to do and table sizes; return freed space to the OS once compaction is done)\n' +
@@ -374,12 +376,38 @@ export async function runCli(args = Bun.argv.slice(2)) {
   }
   if (command === 'publish') {
     const value = positionals[1];
+    if (value === 'projects') {
+      if (!v['organization-id'] || !v['integration-id'] || !v['resource-id'] || !v.project?.length)
+        throw Error('Expected an organization, integration, library and shared project IDs');
+      output({
+        publish: setPublish(config, {
+          organizationId: v['organization-id'],
+          integrationId: v['integration-id'],
+          resourceId: v['resource-id'],
+          projectIds: v.project,
+        }),
+      });
+      return;
+    }
     if (value !== 'on' && value !== 'off') output({ publish: readRouting(config).publish });
     else output({ publish: setPublish(config, value) });
     return;
   }
   if (command === 'organizations') {
     const action = positionals[1] ?? 'list';
+    if (action === 'link') {
+      const org = readRouting(config).organizations.find((o) => o.id === v.id);
+      const local = v['project-id'],
+        shared = v['kingdom-project-id'];
+      if (!org || !local || !shared)
+        throw Error('Expected an organization, a collector id and a shared project UUID');
+      setOrganization(config, {
+        ...org,
+        kingdomProjects: { ...org.kingdomProjects, [local]: shared },
+      });
+      output({ organizationId: org.id, projectId: local, kingdomProjectId: shared });
+      return;
+    }
     if (action === 'list') output(readRouting(config).organizations);
     else if (action === 'set') {
       if (!v.id) throw new Error('organizations set requires --id');

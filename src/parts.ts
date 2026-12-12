@@ -146,6 +146,7 @@ export type PartSpec = {
   entryIds: string[];
   /** Projects of the organizations it goes to: only their `project:` tags and projectId travel. */
   projects: ReadonlySet<string>;
+  kingdomProjects?: ReadonlyMap<string, string>;
   /** Coworkers of those organizations: a remark about one is redacted wherever it is echoed. */
   roster?: readonly string[];
 };
@@ -187,7 +188,7 @@ export function partSnapshot(
     title:
       (first ? flat(typedPrompt(first.text) ?? first.text).slice(0, 200) : '') || 'Session part',
     ...(source.projectId && part.projects.has(source.projectId)
-      ? { projectId: source.projectId }
+      ? { projectId: part.kingdomProjects?.get(source.projectId) ?? source.projectId }
       : {}),
     ...(source.actor ? { actor: source.actor } : {}),
     ...(source.runtime ? { runtime: source.runtime } : {}),
@@ -201,11 +202,17 @@ export function partSnapshot(
     },
     // Only its organizations' project tags, and run tags so a destination can drop a run; no
     // concept tags, goals or runs of the whole session.
-    tags: source.tags.filter((tag) =>
-      tag.startsWith(PROJECT_TAG_PREFIX)
-        ? part.projects.has(tag.slice(PROJECT_TAG_PREFIX.length))
-        : tag.startsWith('run:'),
-    ),
+    tags: [
+      ...new Set(
+        source.tags.flatMap((tag) => {
+          if (!tag.startsWith(PROJECT_TAG_PREFIX)) return tag.startsWith('run:') ? [tag] : [];
+          const local = tag.slice(PROJECT_TAG_PREFIX.length);
+          return part.projects.has(local)
+            ? [PROJECT_TAG_PREFIX + (part.kingdomProjects?.get(local) ?? local)]
+            : [];
+        }),
+      ),
+    ],
     goalIds: [],
     runIds: [],
     capturedAt: source.capturedAt,

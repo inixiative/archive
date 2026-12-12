@@ -60,6 +60,8 @@ export type ArchiveDestination = z.infer<typeof archiveDestinationSchema>;
 export const organizationSchema = z.strictObject({
   id: organizationId,
   projects: z.array(projectId).max(1000),
+  /** Explicit collector id -> shared Kingdom project UUID. A repository name or tag is never a link. */
+  kingdomProjects: z.record(projectId, z.uuid()).optional(),
   /** Coworkers' names, so the routing planner recognizes remarks about them. */
   roster: z.array(z.string().min(1).max(100)).max(500).optional(),
 });
@@ -78,7 +80,14 @@ export const routingSchema = z
      * applied here, and sync only deletes the whole-session copies destinations hold; nothing new
      * publishes to an organization. `on`: parts publish, and re-plans delete what they drop.
      */
-    publish: z.enum(['off', 'on']).default('off'),
+    publish: z
+      .union([
+        z.enum(['off', 'on']),
+        kingdomDestinationSchema
+          .pick({ organizationId: true, integrationId: true, resourceId: true })
+          .extend({ projectIds: z.array(z.uuid()).min(1).max(1000) }),
+      ])
+      .default('off'),
     /**
      * What sync deletes at destinations. `off` (the default): nothing; pending deletes stay
      * queued. `leaked`: what routing doesn't send there, keeping (with publishing off) a whole copy
@@ -102,6 +111,22 @@ export const routingSchema = z
     const projects = routing.organizations.flatMap((o) => o.projects);
     if (new Set(projects).size !== projects.length)
       ctx.addIssue({ code: 'custom', message: 'A project belongs to at most one organization' });
+    const owners = new Map<string, string>();
+    for (const org of routing.organizations) {
+      for (const [local, shared] of Object.entries(org.kingdomProjects ?? {})) {
+        if (!org.projects.includes(local))
+          ctx.addIssue({ code: 'custom', message: 'Link only projects owned by the organization' });
+        if (
+          (owners.has(shared) && owners.get(shared) !== org.id) ||
+          routing.organizations.some((o) => o.id !== org.id && o.projects.includes(shared))
+        )
+          ctx.addIssue({
+            code: 'custom',
+            message: 'A shared project belongs to only one organization',
+          });
+        owners.set(shared, org.id);
+      }
+    }
     for (const d of routing.destinations)
       if (!ids.includes(d.organizationId))
         ctx.addIssue({ code: 'custom', message: `Unknown organization ${d.organizationId}` });
@@ -155,6 +180,7 @@ export function readRouting(file: string): Routing {
 
 /** What routing reads of an archive: a part, and its plan's organizations. */
 export type RoutedArchive = {
+  projectId?: string | null;
   partOf?: string | null;
   routedTo?: readonly string[];
   source: string;
@@ -179,11 +205,30 @@ export function sessionOrganizations(routing: Routing, session: RoutedArchive): 
   return routing.organizations.filter((o) => routed.has(o.id)).map((o) => o.id);
 }
 
-/** The destinations an archive publishes to: those of every organization it is routed to. */
-export const sessionDestinations = (routing: Routing, session: RoutedArchive) => {
-  const organizations = sessionOrganizations(routing, session);
-  return routing.destinations.filter((d) => organizations.includes(d.organizationId));
-};
+/** Narrow the already routed organizations to the configured library and linked shared projects. */
+function destinationsFor(routing: Routing, organizations: string[], project?: string | null) {
+  const scope = routing.publish;
+  if (typeof scope === 'string')
+    return routing.destinations.filter((d) => organizations.includes(d.organizationId));
+  if (
+    !project ||
+    !scope.projectIds.includes(project) ||
+    !organizations.includes(scope.organizationId)
+  )
+    return [];
+  const owner = routing.organizations.find((o) => o.id === scope.organizationId);
+  if (organizations.length !== 1 || !Object.values(owner?.kingdomProjects ?? {}).includes(project))
+    return [];
+  return routing.destinations.filter(
+    (d) =>
+      d.kind === 'kingdom' &&
+      d.organizationId === scope.organizationId &&
+      d.integrationId === scope.integrationId &&
+      d.resourceId === scope.resourceId,
+  );
+}
+export const sessionDestinations = (routing: Routing, session: RoutedArchive) =>
+  destinationsFor(routing, sessionOrganizations(routing, session), session.projectId);
 export function destinationIdentity(destination: ArchiveDestination) {
   const url = destinationUrl(destination.url);
   return JSON.stringify([
@@ -273,8 +318,14 @@ export function setOrganization(file: string, input: Organization) {
     throw new Error(`Projects already in another organization: ${taken.join(', ')}`);
   const index = routing.organizations.findIndex((o) => o.id === organization.id);
   const roster = organization.roster ?? routing.organizations[index]?.roster;
+  const kingdomProjects =
+    organization.kingdomProjects ?? routing.organizations[index]?.kingdomProjects;
   // Setting the projects keeps the roster unless one is given.
-  const next = { ...organization, ...(roster ? { roster } : {}) };
+  const next = {
+    ...organization,
+    ...(roster ? { roster } : {}),
+    ...(kingdomProjects ? { kingdomProjects } : {}),
+  };
   if (index < 0) routing.organizations.push(next);
   else routing.organizations[index] = next;
   return writeRouting(file, routing).organizations;
@@ -311,7 +362,14 @@ export function setPersonalSpans(file: string, personalSpans: Routing['personalS
   return writeRouting(file, { ...readRouting(file), personalSpans }).personalSpans;
 }
 
-/** Turns publishing to organizations on or off (`routing.publish`). */
+/** A scoped launch needs a live link and one paired library. Replacing the scope never enables other destinations. */
 export function setPublish(file: string, publish: Routing['publish']) {
-  return writeRouting(file, { ...readRouting(file), publish }).publish;
+  const routing = readRouting(file);
+  if (typeof publish !== 'string') {
+    const scoped = { ...routing, publish };
+    for (const projectId of publish.projectIds)
+      if (destinationsFor(scoped, [publish.organizationId], projectId).length !== 1)
+        throw new Error('Expected a linked project and a single configured Kingdom library');
+  }
+  return writeRouting(file, { ...routing, publish }).publish;
 }

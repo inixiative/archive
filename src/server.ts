@@ -11,7 +11,7 @@ import {
   readRouting,
   removeDestination,
   removeOrganization,
-  sessionOrganizations,
+  sessionDestinations,
   setOrganization,
 } from './config';
 import { projectMapKey, projectMapSchema } from './evidence';
@@ -316,7 +316,7 @@ export function createArchiveHandler(
         for (const destination of routing.destinations)
           if (!organizationId || destination.organizationId === organizationId) {
             const routed = archives.filter((a) =>
-              sessionOrganizations(routing, a).includes(destination.organizationId),
+              sessionDestinations(routing, a).includes(destination),
             );
             destinations.push({
               ...describeDestination(destination),

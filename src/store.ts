@@ -2271,26 +2271,24 @@ export class ArchiveStore {
       return { status: 'valid', notes: result.notes, parts: [], holds };
     }
     const published = publishedParts(result.plan, entries, context.foreign, sticky);
-    const projectsOf = (organizations: string[]) =>
-      new Set(
-        routing.organizations
-          .filter((o) => organizations.includes(o.id))
-          .flatMap((o) => o.projects),
-      );
-    const parts = published.map((part) => ({
-      snapshot: partSnapshot(
-        snapshot,
-        {
-          ...part,
-          projects: projectsOf(part.organizations),
-          roster: routing.organizations
-            .filter((o) => part.organizations.includes(o.id))
-            .flatMap((o) => o.roster ?? []),
-        },
-        result.plan.redactions,
-      ),
-      organizations: part.organizations,
-    }));
+    const parts = published.map((part) => {
+      const owners = routing.organizations.filter((o) => part.organizations.includes(o.id));
+      return {
+        snapshot: partSnapshot(
+          snapshot,
+          {
+            ...part,
+            projects: new Set(owners.flatMap((o) => o.projects)),
+            kingdomProjects: new Map(
+              owners.flatMap((o) => Object.entries(o.kingdomProjects ?? {})),
+            ),
+            roster: owners.flatMap((o) => o.roster ?? []),
+          },
+          result.plan.redactions,
+        ),
+        organizations: part.organizations,
+      };
+    });
     const outcome = {
       notes: result.notes,
       parts: parts.map((p) => ({
