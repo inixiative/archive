@@ -51,7 +51,7 @@ function fixture() {
       idx,
       type,
       status,
-      proto([1, type], [4, status], [5, meta], [type + 5, body]),
+      proto([1, type], [4, status], [5, meta], [type === 132 ? 140 : type + 5, body]),
     ]);
   };
   return {
@@ -163,11 +163,54 @@ test('cold nested Antigravity runs keep compacted prompts, skip attachments and 
     );
     f.db.close();
     const snapshot = importTranscriptFile(f.file, options);
-    expect(snapshot.lineage).toEqual({ kind: 'subagent', parentSessionId, rootSessionId });
+    expect(snapshot.lineage).toEqual({
+      kind: 'subagent',
+      parentSessionId,
+      rootSessionId,
+      parentEntryId: `spawn-${f.sessionId}`,
+    });
     expect(snapshot.entries.map((e) => e.kind)).toEqual(['event', 'user']);
     expect(snapshot.title).toBe('actual prompt');
     expect(snapshot.entries[1]?.text).not.toContain('attachment');
   } finally {
     f.dispose();
+  }
+});
+
+test('only the provider launch result links a child to the exact parent entry', () => {
+  const parent = fixture();
+  const child = fixture();
+  try {
+    child.db.run('UPDATE trajectory_metadata_blob SET data=?', [
+      proto([5, parent.sessionId], [7, 'file://' + root]),
+    ]);
+    child.step(1, 15, proto([1, 'response']));
+    parent.step(1, 14, proto([2, child.sessionId]));
+    parent.step(2, 132, proto([1, child.sessionId]));
+    const childId = importTranscriptFile(child.file, options).lineage?.parentEntryId;
+    expect(importTranscriptFile(parent.file, options).entries.some((e) => e.id === childId)).toBe(
+      false,
+    );
+    parent.step(
+      3,
+      132,
+      proto(
+        [2, proto([3, proto([9, proto([5, proto([1, child.sessionId])])])])],
+        [4, 'private payload'],
+      ),
+      5,
+    );
+    const events = importTranscriptFile(parent.file, options).entries.filter(
+      (e) => e.id === childId,
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: 'event',
+      text: 'Subagent started',
+      sourceRef: 'steps:3',
+    });
+  } finally {
+    parent.dispose();
+    child.dispose();
   }
 });

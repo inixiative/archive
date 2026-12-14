@@ -67,18 +67,49 @@ type Step = {
   step_format: number;
   step_payload: Uint8Array;
 };
+// The launch result names the child exactly once. Do not match later references
+// in tool output or prose. A missing result leaves routing unable to prove reach.
+const spawnId = (child: string) => `spawn-${child}`;
+function launch(payload: Uint8Array) {
+  let data = payload;
+  for (const tag of [140, 2, 3, 9, 5, 1]) {
+    data = bytes(data, tag);
+    if (!data.length) return;
+  }
+  const child = decoder.decode(data);
+  if (!uuid.test(child)) throw Error('Invalid Antigravity child identity');
+  return spawnId(child);
+}
+
 function messages(db: Database) {
   const models = modelNames(db);
   const entries: ArchiveEntry[] = [];
   let size = 0;
   const steps = db.query<Step, []>(`
     SELECT status, idx, step_type, step_format, step_payload FROM steps
-    WHERE step_type IN (14,15) AND status IN (3,5) ORDER BY idx
+    WHERE step_type IN (14,15,132) AND status IN (3,5) ORDER BY idx
   `);
   for (const row of steps.iterate()) {
     const payload = row.step_payload;
     if (row.step_format !== 0 || integer(payload, 1) !== row.step_type)
       throw Error('Unsupported Antigravity step format');
+    const meta = bytes(payload, 5);
+    const time = bytes(meta, 1);
+    const seconds = integer(time, 1);
+    const timestamp =
+      seconds === undefined
+        ? null
+        : seconds * 1000 + Math.floor((integer(time, 2) ?? 0) / 1_000_000);
+    const sourceRef = `steps:${row.idx}`;
+    if (row.step_type === 132) {
+      const id = launch(payload);
+      if (id) {
+        const text = 'Subagent started';
+        size = transcriptSize(size, entries.length, text);
+        entries.push({ id, kind: 'event', text, timestamp, sourceRef });
+      }
+      continue;
+    }
     const user = row.step_type === 14;
     const body = field(payload, user ? 19 : 20, WireType.LengthDelimited)?.bytes();
     if (!body) throw Error('Missing Antigravity message');
@@ -87,18 +118,12 @@ function messages(db: Database) {
       user && row.status === 5 && !content.length ? compactedPrompt(body) : decoder.decode(content);
     if (!text) continue;
     size = transcriptSize(size, entries.length, text);
-    const meta = bytes(payload, 5);
-    const time = bytes(meta, 1);
-    const seconds = integer(time, 1);
     const model = user ? undefined : models.get(integer(meta, 11) ?? 0);
     entries.push({
       id: `step-${row.idx}`,
       kind: user ? (typedPrompt(text) ? 'user' : 'event') : 'assistant',
-      timestamp:
-        seconds === undefined
-          ? null
-          : seconds * 1000 + Math.floor((integer(time, 2) ?? 0) / 1_000_000),
-      sourceRef: `steps:${row.idx}`,
+      timestamp,
+      sourceRef,
       text,
       ...(model ? { model } : {}),
     });
@@ -151,7 +176,12 @@ export function readAntigravity(file: string, options?: ImportOptions) {
     )
       throw Error('Invalid Antigravity parent');
     const lineage = parent
-      ? { kind: 'subagent', parentSessionId: parent, ...(root ? { rootSessionId: root } : {}) }
+      ? {
+          kind: 'subagent',
+          parentSessionId: parent,
+          parentEntryId: spawnId(sessionId),
+          ...(root ? { rootSessionId: root } : {}),
+        }
       : undefined;
     const snapshot = archiveSnapshotSchema.parse({
       schemaVersion: 1,
@@ -169,7 +199,7 @@ export function readAntigravity(file: string, options?: ImportOptions) {
         reasoning: 'unavailable',
         completeness: 'partial',
         omissions: [
-          'Visible messages only. Excludes reasoning, editor context, tools and attachments.',
+          'Visible messages and launch markers only. Excludes reasoning, editor context, tool content and attachments.',
         ],
       },
     });
