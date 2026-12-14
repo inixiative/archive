@@ -784,13 +784,19 @@ test('S2: a subagent whose spawn can’t be found holds; a parent re-routed pers
     issues: ['its spawn entry is not found in its parent session'],
   });
   // The person keeps the parent here: its subagent is due again, and re-applied, personal too.
+  const parts = await store.list({ exempt: 'include', parts: 'only' });
+  const childPart = parts.find((p) => p.partOf === found);
+  if (!childPart) throw Error('Expected a published child part');
+  expect(await store.sensitivityChecked(childPart.id)).toBe(true);
   await store.tag(rootId, { add: ['route:personal'] });
+  expect(await store.sensitivityChecked(childPart.id)).toBe(false);
   const due = async () =>
     (await store.routingDue({ limit: 10, now: Date.now() })).map((d) => d.archiveId);
   expect(await due()).toContain(rootId);
   const { model: none } = scripted([]);
   await planSession(archive, none, rootId);
   expect(await due()).toContain(found);
+  expect(await store.sensitivityChecked(childPart.id)).toBe(false);
   await planSession(archive, none, found);
   expect(await store.list({ exempt: 'include', parts: 'only' })).toEqual([]);
 });

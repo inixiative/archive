@@ -1872,7 +1872,7 @@ export class ArchiveStore {
     return { row, snapshot, plan: valid };
   }
   /** The archive of another session of the same writer and source, by its session id. */
-  private relatedId(snapshot: ArchiveSnapshot, sessionId: string) {
+  private relatedId(snapshot: Pick<ArchiveSnapshot, 'sourceId' | 'source'>, sessionId: string) {
     return archiveKey({ sourceId: snapshot.sourceId, source: snapshot.source, sessionId });
   }
   /**
@@ -2598,12 +2598,36 @@ export class ArchiveStore {
       select: { partOf: true },
     });
     if (!row?.partOf) return false;
-    const source = await this.db.routingPlan.findUnique({
-      where: { archiveId: row.partOf },
-      select: { plan: true, by: true },
-    });
-    if (!source?.plan) return false;
-    return storedPlanSchema.parse(source.plan).checked === sensitivityKey(source.by);
+    // A personal override takes effect before the scheduler has re-planned each
+    // descendant. Never send an old part during that interval.
+    const seen = new Set<string>();
+    let id = row.partOf;
+    while (!seen.has(id)) {
+      seen.add(id);
+      const owner = await this.db.archive.findUnique({
+        where: { id },
+        select: {
+          summary: true,
+          tagEdits: {
+            where: { tag: `${ROUTE_TAG_PREFIX}${PERSONAL}`, added: true },
+            select: { tag: true },
+          },
+          routingPlan: id === row.partOf ? { select: { plan: true, by: true } } : false,
+        },
+      });
+      if (!owner || owner.tagEdits.length) return false;
+      const source = owner.routingPlan;
+      if (
+        id === row.partOf &&
+        (!source?.plan || storedPlanSchema.parse(source.plan).checked !== sensitivityKey(source.by))
+      )
+        return false;
+      const summary = owner.summary as Summary;
+      if (!summary.lineage) return true;
+      if (summary.lineage.kind === 'part') return false;
+      id = this.relatedId(summary, summary.lineage.parentSessionId);
+    }
+    return false;
   }
   /**
    * A person read this plan; it leaves the review queue until it changes. Entries held for a bad
