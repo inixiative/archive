@@ -38,6 +38,7 @@ export const defaultHistoryDirectory = (source: TranscriptSource) =>
   join(
     homedir(),
     {
+      antigravity: '.gemini/antigravity/conversations',
       codex: '.codex/sessions',
       'claude-code': '.claude/projects',
       muse: '.local/share/muse/sessions',

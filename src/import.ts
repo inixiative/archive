@@ -9,8 +9,8 @@ import { personToolResults } from './tool-activity';
 /** A transcript that names its session but holds no turns: nothing to capture, not a failure. */
 export class EmptyTranscript extends Error {}
 
-/** The harnesses whose session histories (`.jsonl` transcripts) Archive imports and collects. */
-export const TRANSCRIPT_SOURCES = ['codex', 'claude-code', 'muse'] as const;
+/** The harnesses whose session histories Archive imports and collects. */
+export const TRANSCRIPT_SOURCES = ['codex', 'claude-code', 'muse', 'antigravity'] as const;
 export type TranscriptSource = (typeof TRANSCRIPT_SOURCES)[number];
 export const isTranscriptSource = (value: unknown): value is TranscriptSource =>
   (TRANSCRIPT_SOURCES as readonly unknown[]).includes(value);
@@ -155,6 +155,15 @@ export function typedPrompt(text: string) {
   return prompt;
 }
 
+export function transcriptSize(previous: number, entries: number, content: string) {
+  const size = previous + Buffer.byteLength(content);
+  if (size > 64_000_000 || entries >= 50_000 || content.length > 2_000_000)
+    throw new Error(
+      'Supported transcript content exceeds the archive size limit; no archive imported',
+    );
+  return size;
+}
+
 export function importTranscript(text: string, options: ImportOptions): ArchiveSnapshot {
   return importTranscriptLines(text.split('\n'), options);
 }
@@ -162,6 +171,7 @@ export function importTranscriptLines(
   lines: Iterable<string>,
   options: ImportOptions,
 ): ArchiveSnapshot {
+  if (options.source === 'antigravity') throw Error('Antigravity requires a database file');
   const entries: ArchiveEntry[] = [];
   const omissions = new Set<string>();
   let sessionId = options.sessionId;
@@ -345,11 +355,7 @@ export function importTranscriptLines(
           throw new Error(`Conflicting transcript record at line ${index + 1}`);
         return;
       }
-      contentBytes += Buffer.byteLength(content);
-      if (contentBytes > 64_000_000 || entries.length >= 50_000 || content.length > 2_000_000)
-        throw new Error(
-          'Supported transcript content exceeds the archive size limit; no archive imported',
-        );
+      contentBytes = transcriptSize(contentBytes, entries.length, content);
       seen.set(id, identity);
       // A prompt someone else wrote (an expansion, a subagent's task) titles the session only when nothing was typed.
       if (!prompt && !row.isCompactSummary) {

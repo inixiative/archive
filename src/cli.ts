@@ -149,8 +149,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
       'Archive: init | up | down | serve | connect (setup) | preview | import | collect | repair | list | export | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
         'up | down   (the local Archive: bundled compose.yaml with Postgres, data in --home)\n' +
         'serve [--port 4700 --hostname 127.0.0.1] [--sync]   (DATABASE_URL; token from ARCHIVE_SERVER_TOKEN or --token-file)\n' +
-        'import --file PATH --source codex|claude-code|muse|chatgpt --project-id ID [--tag TAG]\n' +
-        'collect --directory HISTORY --source codex|claude-code|muse (--project-root CWD [--project-root ...] --project-id ID [--worktrees] [--subdirectories] | --catch-all) [--include GLOB ...] [--exclude GLOB ...] [--atlas] [--watch]\n' +
+        'import --file PATH --source codex|claude-code|muse|antigravity|chatgpt --project-id ID [--tag TAG]\n' +
+        'collect --directory HISTORY --source codex|claude-code|muse|antigravity (--project-root CWD [--project-root ...] --project-id ID [--worktrees] [--subdirectories] | --catch-all) [--include GLOB ...] [--exclude GLOB ...] [--atlas] [--watch]\n' +
         'collect [--watch]   (every collector agents.json declares, in one process: one walk per history directory, each session to the collector it routes to; agents.json is re-read each scan)\n' +
         'collect --agent NAME [--watch]   (one collector from agents.json, routed against the others, re-read each scan)\n' +
         'repair [--agent NAME]   (every collector once, from the transcripts still on disk: re-captures each session as it routes now, taking over one another project holds only when that row holds another transcript, and reports every session re-imported or refused)\n' +
@@ -171,7 +171,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         'sync | routes   (the server publishes to, or previews, its destinations once)\n' +
         "settings [--capture-tool-calls-and-results true|false] [--capture-run-sessions true|false] [--retention-days N|off]   (read, or change, this Archive's settings)\n" +
         'maintenance status | maintenance reclaim   (compaction left to do and table sizes; return freed space to the OS once compaction is done)\n' +
-        'agents add-collector --name N --source codex|claude-code|muse (--project-id ID --project-root DIR [--project-root ...] [--worktrees] [--subdirectories] [--former-root DIR ...] | --catch-all) [--directory HISTORY] [--atlas]   (former roots: where the checkouts used to live, for evidence only)\n' +
+        'agents add-collector --name N --source codex|claude-code|muse|antigravity (--project-id ID --project-root DIR [--project-root ...] [--worktrees] [--subdirectories] [--former-root DIR ...] | --catch-all) [--directory HISTORY] [--atlas]   (former roots: where the checkouts used to live, for evidence only)\n' +
         'agents router [--concurrency N] [--limit N] | agents router off   (install the routing scheduler beside the collectors; --limit caps the sessions a wake plans, default 30)\n' +
         'agents remove-collector --name N | folders [--include GLOB ...] [--exclude GLOB ...] | server --url URL | install | uninstall | status\n' +
         `Data commands talk to the Archive server at --url (default ${DEFAULT_URL}) with the token in --token-file (default <home>/server.token) or ARCHIVE_TOKEN.\n`,
@@ -504,7 +504,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
   if (command === 'preview') {
     if (Boolean(v.file) === Boolean(v.directory) || !isTranscriptSource(v.source))
       throw new Error(
-        'Preview requires one --file or --directory and --source codex|claude-code|muse',
+        'Preview requires one --file or --directory and --source codex|claude-code|muse|antigravity',
       );
     output(previewImports(v.file ?? v.directory!, v.source, Number(v.limit ?? 100)));
     return;
@@ -530,9 +530,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
     throw new Error('Filter by one --tag at a time');
   const filter = {
     ...(v['project-id'] ? { projectId: v['project-id'] } : {}),
-    ...(v.source
-      ? { source: v.source as 'claude-code' | 'codex' | 'muse' | 'foundry' | 'chatgpt' }
-      : {}),
+    ...(v.source ? { source: v.source as TranscriptSource | 'foundry' | 'chatgpt' } : {}),
     ...(v.tag?.length ? { tag: v.tag[0] } : {}),
     ...(v.provider ? { provider: v.provider } : {}),
     ...(v.model ? { model: v.model } : {}),
@@ -720,7 +718,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
   } else if (command === 'import') {
     if (!v.file || (v.source !== 'chatgpt' && !isTranscriptSource(v.source)) || !v['project-id'])
       throw new Error(
-        'Import requires --file, --source codex|claude-code|muse|chatgpt and --project-id',
+        'Import requires --file, --source codex|claude-code|muse|antigravity|chatgpt and --project-id',
       );
     const sourceId = await archive.sourceId();
     const snapshot =

@@ -6,7 +6,7 @@ import { importTranscriptFile } from './import-file';
 export function previewImports(path: string, source: TranscriptSource, limit = 100) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
     throw new Error('Preview limit must be between 1 and 1000');
-  const files = transcriptFiles(path);
+  const files = transcriptFiles(path, source);
   const truncated = files.length > limit;
   const sessions = files.slice(0, limit).map((file) => {
     try {

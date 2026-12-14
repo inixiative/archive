@@ -1,5 +1,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { readAntigravity } from './antigravity';
 import { type ImportOptions, importTranscriptLines, MUSE_SPAWN_SUFFIX } from './import';
 import { type ArchiveLineage, archiveLineageSchema } from './index';
 
@@ -63,6 +64,7 @@ function* transcriptLines(file: string) {
 
 /** Bound raw record memory while skipping unsupported payloads from long native histories. */
 export function importTranscriptFile(file: string, options: ImportOptions) {
+  if (options.source === 'antigravity') return readAntigravity(file, options).snapshot!;
   const agentId = options.source === 'claude-code' ? transcriptAgentId(file) : undefined;
   const snapshot = importTranscriptLines(
     transcriptLines(file),

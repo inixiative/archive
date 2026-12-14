@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { readAntigravity } from './antigravity';
 import { projectTags } from './evidence';
 import { cwdRunTags, exemptRun, temporaryRoots } from './exemption';
 import { claudeSessionId, EmptyTranscript, type TranscriptSource } from './import';
@@ -125,7 +126,7 @@ export function historyFiles(config: Pick<CollectionSource, 'directory' | 'sourc
   const directory = resolve(config.directory);
   const archived = join(dirname(directory), 'archived_sessions');
   return [
-    ...transcriptFiles(directory).filter(
+    ...transcriptFiles(directory, config.source).filter(
       (file) => config.source !== 'muse' || basename(file) === 'session.jsonl',
     ),
     ...(config.source === 'codex' && directory.endsWith('/sessions') && existsSync(archived)
@@ -135,10 +136,10 @@ export function historyFiles(config: Pick<CollectionSource, 'directory' | 'sourc
 }
 
 /**
- * Every transcript (`.jsonl`) under a directory, in order, without following links. An entry
+ * Every transcript under a directory, in order, without following links. An entry
  * removed while the walk is on its way to it is skipped; the directory itself must be there.
  */
-export function transcriptFiles(directory: string): string[] {
+export function transcriptFiles(directory: string, source?: TranscriptSource): string[] {
   const result: string[] = [];
   const root = resolve(directory);
   const visit = (path: string) => {
@@ -146,7 +147,13 @@ export function transcriptFiles(directory: string): string[] {
     try {
       const stat = lstatSync(path);
       if (stat.isSymbolicLink()) return;
-      if (stat.isFile() && path.endsWith('.jsonl')) result.push(path);
+      if (
+        stat.isFile() &&
+        (source === 'antigravity'
+          ? /^[0-9a-f-]{36}\.db$/i.test(basename(path))
+          : path.endsWith('.jsonl'))
+      )
+        result.push(path);
       if (stat.isDirectory()) names = readdirSync(path).sort();
     } catch (error) {
       if (path === root || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -157,6 +164,19 @@ export function transcriptFiles(directory: string): string[] {
   return result;
 }
 
+function transcriptState(
+  file: string,
+  source: TranscriptSource,
+): { size: number; mtimeMs: number; wal?: string } {
+  const stat = lstatSync(file);
+  if (source !== 'antigravity') return stat;
+  const wal = lstatSync(file + '-wal', { throwIfNoEntry: false });
+  return {
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    wal: wal && [wal.ino, wal.size, wal.mtimeMs, wal.ctimeMs].join(':'),
+  };
+}
 export type SessionMetadata = {
   cwd: string;
   branch?: string;
@@ -218,6 +238,7 @@ export function sessionMetadata(
   file: string,
   source: CollectionSource['source'],
 ): SessionMetadata | undefined {
+  if (source === 'antigravity') return readAntigravity(file).metadata;
   if (source === 'muse') return museMetadata(file);
   for (const line of transcriptHead(file).split('\n')) {
     if (!line) continue;
@@ -434,7 +455,7 @@ export function harnessAccess(
   const json = (path: string) =>
     existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
   // The Muse importer records its subscription itself.
-  if (source === 'muse') return undefined;
+  if (source === 'muse' || source === 'antigravity') return undefined;
   const harnessHome = dirname(resolve(directory));
   if (source === 'claude-code') {
     const settings = json(join(harnessHome, 'settings.json'));
@@ -464,6 +485,7 @@ export type CollectorCache = Map<
   {
     size: number;
     mtimeMs: number;
+    wal?: string;
     routing: string;
     /** The peer (by position) the session routed to; none when no collector takes it. */
     collector?: number;
@@ -636,11 +658,12 @@ export async function collectSessionsForPeers(
   for (const file of historyFiles(group)) {
     let collector: number | undefined;
     try {
-      const before = lstatSync(file);
+      const before = transcriptState(file, group.source);
       const known = cache.get(file);
       if (
         known?.size === before.size &&
         known.mtimeMs === before.mtimeMs &&
+        known.wal === before.wal &&
         known.routing === routing
       ) {
         collector = known.collector;
@@ -670,6 +693,7 @@ export async function collectSessionsForPeers(
         cache.set(file, {
           size: before.size,
           mtimeMs: before.mtimeMs,
+          wal: before.wal,
           routing,
           ...(collector !== undefined ? { collector } : {}),
           outcome,
@@ -690,7 +714,9 @@ export async function collectSessionsForPeers(
         return true;
       };
       // A transcript's first cwd never changes, so it is read once per file.
-      const meta = known?.meta ?? sessionMetadata(file, group.source);
+      const meta =
+        (group.source === 'antigravity' ? undefined : known?.meta) ??
+        sessionMetadata(file, group.source);
       if (!meta) {
         collector = undefined;
         settle(collector, 'skipped');
@@ -729,8 +755,12 @@ export async function collectSessionsForPeers(
         remember('failed', meta);
         continue;
       }
-      const after = lstatSync(file);
-      if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+      const after = transcriptState(file, group.source);
+      if (
+        before.size !== after.size ||
+        before.mtimeMs !== after.mtimeMs ||
+        before.wal !== after.wal
+      ) {
         settle(collector, 'skipped');
         continue;
       }

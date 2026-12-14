@@ -1,0 +1,173 @@
+import { Database } from 'bun:sqlite';
+import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BinaryWriter, WireType } from '@bufbuild/protobuf/wire';
+import {
+  type CollectorCache,
+  collectSessions,
+  historyFiles,
+  sessionMetadata,
+} from '../src/collector';
+import { EmptyTranscript } from '../src/import';
+import { importTranscriptFile } from '../src/import-file';
+import { snapshotDigest } from '../src/index';
+import { previewImports } from '../src/preview';
+import { freshStore } from './db';
+
+function proto(...fields: [number, number | string | Uint8Array][]) {
+  const writer = new BinaryWriter();
+  for (const [tag, value] of fields) {
+    if (typeof value === 'number') writer.tag(tag, WireType.Varint).uint32(value);
+    else if (typeof value === 'string') writer.tag(tag, WireType.LengthDelimited).string(value);
+    else writer.tag(tag, WireType.LengthDelimited).bytes(value);
+  }
+  return writer.finish();
+}
+const root = '/work/project';
+const source = 'antigravity' as const;
+const options = { source, sourceId: crypto.randomUUID() };
+function fixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'archive-agy-'));
+  const sessionId = crypto.randomUUID();
+  const file = join(directory, sessionId + '.db');
+  const db = new Database(file);
+  db.run('PRAGMA journal_mode=WAL');
+  db.run('CREATE TABLE trajectory_meta(cascade_id TEXT)');
+  db.run('INSERT INTO trajectory_meta VALUES (?)', [sessionId]);
+  db.run('CREATE TABLE trajectory_metadata_blob(id TEXT,data BLOB)');
+  db.run("INSERT INTO trajectory_metadata_blob VALUES ('main',?)", [proto([7, 'file://' + root])]);
+  db.run('CREATE TABLE gen_metadata(data BLOB)');
+  db.run('INSERT INTO gen_metadata VALUES (?)', [
+    proto([1, proto([3, 1532], [19, 'gemini-4-neon'])]),
+  ]);
+  db.run(
+    'CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)',
+  );
+  const step = (idx: number, type: number, body: Uint8Array, status = 3) => {
+    const meta = proto([1, proto([1, 1700000000], [2, 3000000])], [11, 1532]);
+    db.run('INSERT INTO steps VALUES (?,?,?,0,?)', [
+      idx,
+      type,
+      status,
+      proto([1, type], [4, status], [5, meta], [type + 5, body]),
+    ]);
+  };
+  return {
+    directory,
+    file,
+    sessionId,
+    db,
+    step,
+    dispose() {
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+test('Antigravity preserves visible messages, model and stable identities without private payloads', () => {
+  const f = fixture();
+  try {
+    f.step(1, 14, proto([2, 'a question'], [3, 'private context']));
+    f.step(2, 15, proto([3, 'private reasoning'], [7, 'tool call']));
+    f.step(3, 132, proto([1, 'tool result']));
+    f.step(4, 15, proto([1, 'answer'], [3, 'reasoning'], [8, 'duplicate']));
+    f.step(5, 15, proto(), 5);
+    f.step(6, 15, proto([1, 'unfinished']), 8);
+    const imported = importTranscriptFile(f.file, options);
+    expect(imported.entries).toEqual([
+      {
+        kind: 'user',
+        id: 'step-1',
+        timestamp: 1700000000003,
+        sourceRef: 'steps:1',
+        text: 'a question',
+      },
+      {
+        kind: 'assistant',
+        id: 'step-4',
+        timestamp: 1700000000003,
+        sourceRef: 'steps:4',
+        text: 'answer',
+        model: 'gemini-4-neon',
+      },
+    ]);
+    expect(imported.sessionId).toBe(f.sessionId);
+    expect(sessionMetadata(f.file, source)?.cwd).toBe(root);
+    expect(snapshotDigest(importTranscriptFile(f.file, options))).toBe(snapshotDigest(imported));
+    symlinkSync(f.file, join(f.directory, crypto.randomUUID() + '.db'));
+    expect(historyFiles({ source, directory: f.directory })).toEqual([f.file]);
+    expect(previewImports(f.directory, source).ready).toBe(1);
+  } finally {
+    f.dispose();
+  }
+});
+
+test('Antigravity rejects unknown formats, empty transcripts and a mismatched conversation', () => {
+  const f = fixture();
+  try {
+    expect(() => importTranscriptFile(f.file, options)).toThrow(EmptyTranscript);
+    f.step(1, 14, proto([2, 'prompt']));
+    f.db.run('UPDATE steps SET step_format=1');
+    expect(() => importTranscriptFile(f.file, options)).toThrow('step format');
+    f.db.run('UPDATE trajectory_meta SET cascade_id=?', [crypto.randomUUID()]);
+    expect(() => importTranscriptFile(f.file, options)).toThrow('identity');
+  } finally {
+    f.dispose();
+  }
+});
+
+test('Antigravity reads only committed WAL changes and routes through the matching project', async () => {
+  const f = fixture();
+  const store = await freshStore();
+  const cache: CollectorCache = new Map();
+  const config = { source, projectId: 'project', projectRoots: [root], directory: f.directory };
+  try {
+    f.step(1, 14, proto([2, 'question']));
+    expect((await collectSessions(store, config, { cache })).imported).toBe(1);
+    f.db.run('BEGIN');
+    f.step(2, 15, proto([1, 'reply']));
+    expect((await collectSessions(store, config, { cache })).unchanged).toBe(1);
+    f.db.run('COMMIT');
+    expect((await collectSessions(store, config, { cache })).imported).toBe(1);
+    expect((await collectSessions(store, config, { cache })).unchanged).toBe(1);
+    const rows = await store.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.projectId).toBe('project');
+    expect((await store.read(rows[0]!.id))?.snapshot.entries).toHaveLength(2);
+  } finally {
+    f.dispose();
+    await store.close();
+  }
+});
+
+test('cold nested Antigravity runs keep compacted prompts, skip attachments and title from typed text', () => {
+  const f = fixture();
+  try {
+    const parentSessionId = crypto.randomUUID();
+    const rootSessionId = crypto.randomUUID();
+    f.db.run('UPDATE trajectory_metadata_blob SET data=?', [
+      proto([5, parentSessionId], [6, rootSessionId], [7, 'file://' + root]),
+    ]);
+    f.step(1, 14, proto([2, '<environment_context>injected</environment_context>']));
+    f.step(
+      2,
+      14,
+      proto(
+        [3, proto([2, 'attachment'])],
+        [3, proto([1, '# User Message\nactual prompt\n# Foundry Injection\nextra'])],
+      ),
+      5,
+    );
+    f.db.close();
+    const snapshot = importTranscriptFile(f.file, options);
+    expect(snapshot.lineage).toEqual({ kind: 'subagent', parentSessionId, rootSessionId });
+    expect(snapshot.entries.map((e) => e.kind)).toEqual(['event', 'user']);
+    expect(snapshot.title).toBe('actual prompt');
+    expect(snapshot.entries[1]?.text).not.toContain('attachment');
+  } finally {
+    f.dispose();
+  }
+});
