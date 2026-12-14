@@ -364,7 +364,7 @@ export async function syncArchives(
   }
   // What a destination holds from this Archive that routing doesn't send there goes (`copiesToKeep`):
   // a part a re-plan dropped, moved or superseded, every whole-session copy (bar a whole-routed
-  // one under `cleanup: leaked` with publishing off), and copies whose session was deleted here.
+  // one under `cleanup: leaked` outside the publishing scope), and copies whose session was deleted here.
   // Candidates are this Archive's receipts, its tombstones' pending deletes and, every
   // `reconcileMs`, the destination's own listing of this Archive's copies, so a copy with no
   // receipt here is found too. Another Archive's copies are never touched. Deleting never widens,
@@ -402,12 +402,7 @@ export async function syncArchives(
         });
       }
     if (!candidates.size) continue;
-    const keep = await store.copiesToKeep(
-      [...candidates],
-      destination.organizationId,
-      routing,
-      held,
-    );
+    const keep = await store.copiesToKeep([...candidates], destination, routing, held);
     let deletes = 0;
     for (const archiveId of candidates) {
       if (keep.has(archiveId)) continue;

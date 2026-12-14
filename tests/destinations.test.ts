@@ -384,3 +384,73 @@ test('routing is per organization: a part publishes to every organization its pl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('replacing a project list keeps only inherited links still owned', () => {
+  const dir = home();
+  const file = destinationsFile(dir);
+  try {
+    const id = 'org';
+    const a = Bun.randomUUIDv7();
+    const b = Bun.randomUUIDv7();
+    setOrganization(file, { id, projects: ['a', 'b'], kingdomProjects: { a, b } });
+    expect(setOrganization(file, { id, projects: ['b'] })).toEqual([
+      { id, projects: ['b'], kingdomProjects: { b } },
+    ]);
+    expect(() => setOrganization(file, { id, projects: ['b'], kingdomProjects: { a } })).toThrow(
+      'Link only projects owned',
+    );
+    expect(setOrganization(file, { id, projects: [] })).toEqual([{ id, projects: [] }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scoped publishing cleans whole copies only in the selected project and library', async () => {
+  const store = await freshStore('main');
+  const target = {
+    organizationId: 'org',
+    integrationId: Bun.randomUUIDv7(),
+    resourceId: Bun.randomUUIDv7(),
+  };
+  const library = {
+    kind: 'kingdom' as const,
+    ...target,
+    url: 'https://kingdom.example/',
+    credentialFile: '/unused',
+  };
+  const other = { ...library, resourceId: Bun.randomUUIDv7(), url: 'https://other.example/' };
+  const links = { a: Bun.randomUUIDv7(), b: Bun.randomUUIDv7() };
+  const publish = { ...target, projectIds: [links.a] };
+  const routes = routing([library, other]);
+  routes.organizations = [{ id: 'org', projects: ['a', 'b'], kingdomProjects: links }];
+  const reconciled = new Map(routes.destinations.map((d) => [destinationIdentity(d), Infinity]));
+  const sync = (scope: typeof routes.publish) =>
+    syncArchives(store, { ...routes, publish: scope }, { dryRun: true, reconciled });
+  const ids: string[] = [];
+  for (const project of ['a', 'b']) {
+    const { id } = await store.capture(snapshot(project, project));
+    ids.push(id);
+    await routeWhole(store, id, ['org']);
+    const digest = (await store.head(id))!.storedDigest;
+    await store.db.routingPlan.update({
+      where: { archiveId: id },
+      data: { wholeTo: ['org'], wholeDigests: [digest] },
+    });
+    const keep = await store.copiesToKeep(
+      [id],
+      { ...library },
+      { ...routes, publish },
+      new Map([[id, digest]]),
+    );
+    expect(keep.has(id)).toBe(project === 'b');
+    for (const dest of routes.destinations)
+      await store.delivered(id, destinationIdentity(dest), digest);
+  }
+  expect(await sync('off')).toEqual([]);
+  expect(await sync('on')).toHaveLength(4);
+  expect(await sync(publish)).toEqual([
+    { id: ids[0], destination: library.url, status: 'would delete' },
+  ]);
+  routes.cleanup = 'off';
+  expect(await sync(publish)).toEqual([]);
+});

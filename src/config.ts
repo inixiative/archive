@@ -97,7 +97,7 @@ export const routingSchema = z
       .default('off'),
     /**
      * What sync deletes at destinations. `off` (the default): nothing; pending deletes stay
-     * queued. `leaked`: what routing doesn't send there, keeping (with publishing off) a whole copy
+     * queued. `leaked`: what routing doesn't send there, keeping (outside the publishing scope) a whole copy
      * whose current valid plan sends the whole session there unredacted and unpruned. `all`: the
      * same, keeping no whole copy. `cleanupFor` overrides it per organization.
      */
@@ -229,7 +229,11 @@ export function sessionOrganizations(routing: Routing, session: RoutedArchive): 
 }
 
 /** Narrow the already routed organizations to the configured library and linked shared projects. */
-function destinationsFor(routing: Routing, organizations: string[], project?: string | null) {
+export function destinationsFor(
+  routing: Routing,
+  organizations: string[],
+  project?: string | null,
+) {
   const scope = routing.publish;
   if (typeof scope === 'string')
     return routing.destinations.filter((d) => organizations.includes(d.organizationId));
@@ -344,13 +348,19 @@ export function setOrganization(file: string, input: Organization) {
     throw new Error(`Projects already in another organization: ${taken.join(', ')}`);
   const index = routing.organizations.findIndex((o) => o.id === organization.id);
   const roster = organization.roster ?? routing.organizations[index]?.roster;
+  const inherited = routing.organizations[index]?.kingdomProjects;
   const kingdomProjects =
-    organization.kingdomProjects ?? routing.organizations[index]?.kingdomProjects;
+    organization.kingdomProjects ??
+    Object.fromEntries(
+      Object.entries(inherited ?? {}).filter(([project]) =>
+        organization.projects.includes(project),
+      ),
+    );
   // Setting the projects keeps the roster unless one is given.
   const next = {
     ...organization,
     ...(roster ? { roster } : {}),
-    ...(kingdomProjects ? { kingdomProjects } : {}),
+    ...(Object.keys(kingdomProjects).length ? { kingdomProjects } : {}),
   };
   if (index < 0) routing.organizations.push(next);
   else routing.organizations[index] = next;

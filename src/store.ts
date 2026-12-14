@@ -1,9 +1,11 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import {
+  type ArchiveDestination,
   alwaysPersonal,
   cleanupFor,
   destinationIdentity,
+  destinationsFor,
   personalPublishing,
   type Routing,
   sessionOrganizations,
@@ -915,25 +917,29 @@ export class ArchiveStore {
     });
   }
   /**
-   * Which of these copies a destination of `organizationId` may keep; every other id this Archive
+   * Which of these copies this destination may keep; every other id this Archive
    * knows (`ids` are this Archive's own) goes:
    * - a part, while its plan routes it there and it isn't superseded;
-   * - a whole session, only with publishing off, `cleanup: leaked`, and a current valid plan that
+   * - a whole session, only outside the publishing scope, `cleanup: leaked`, and a current valid plan that
    *   sends the whole session there unredacted and unpruned (its one part holds every entry);
    * - an id with no row here (deleted, or never kept): never.
    */
   async copiesToKeep(
     ids: string[],
-    organizationId: string,
+    destination: ArchiveDestination,
     routing: Routing,
     /** The digest the destination holds of each copy, where known (its listing, else the receipt). */
     held: ReadonlyMap<string, string> = new Map(),
   ) {
+    const { organizationId } = destination;
+    const owner = routing.organizations.find((o) => o.id === organizationId);
+    const target = destinationIdentity(destination);
     const keep = new Set<string>();
     const rows = await this.db.archive.findMany({
       where: { id: { in: ids } },
       select: {
         id: true,
+        projectId: true,
         partOf: true,
         routedTo: true,
         supersededBy: true,
@@ -954,8 +960,12 @@ export class ArchiveStore {
       }
       // A Muse session's copy is never kept anywhere.
       if (alwaysPersonal(routed)) continue;
+      const shared = row.projectId && owner?.kingdomProjects?.[row.projectId];
       if (
-        routing.publish === 'on' ||
+        (routing.publish !== 'off' &&
+          destinationsFor(routing, [organizationId], shared).some(
+            (d) => destinationIdentity(d) === target,
+          )) ||
         cleanupFor(routing, organizationId) !== 'leaked' ||
         row.supersededBy
       )
