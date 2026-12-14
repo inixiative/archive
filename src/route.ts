@@ -797,6 +797,7 @@ async function sensitivityPass(
   const tokens: Required<TokenUsage> = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const pre = await archive.recordPlan({ ...body, dryRun: true, preview: true });
   // A proposal that doesn't validate (or a session that moved) publishes nothing when recorded.
+  if (pre.status === 'stale') return null;
   if (pre.status !== 'valid')
     return { proposal: body.proposal, tokens, calls: 0, held: 0, unreadable: 0 };
   // A valid pre-check always carries its parts as they would publish; without them the pass
@@ -834,7 +835,9 @@ async function sensitivityPass(
         key: 'archive-sensitivity',
         instructions: organizations.includes(PERSONAL) ? privateCheck : SENSITIVITY_PROMPT,
         context: sensitivityContext(
-          input.organizations.filter((o) => organizations.includes(o.id)),
+          organizations.includes(PERSONAL)
+            ? input.organizations
+            : input.organizations.filter((o) => organizations.includes(o.id)),
         ),
         input: [
           `## Part for ${organizations.join(', ')}`,
@@ -895,7 +898,7 @@ async function sensitivityPass(
 
 const privateRouting = `
 The user paired a private Personal Archive. For clearly personal, non-sensitive entries only, set "organizations":["personal"] and "publishPersonal":true to publish there. When in doubt leave publishPersonal absent. Never mark work, sensitive, mixed or ambiguous content for private upload. Redact all secrets.`;
-const privateCheck = `Check these entries before they leave the user's machine for their private Personal Archive. Hold work for any organization, sensitive material and anything uncertain. Redact every secret (keys, passwords, tokens). Return only JSON {"hold":false,"redactions":[{"entry":12,"text":"exact span","reason":"secret"}]} or {"hold":true}.`;
+const privateCheck = `Check these entries before they leave the user's machine for their private Personal Archive. Use the organization and coworker list below. Hold work for any organization, sensitive material and anything uncertain. Redact every secret (keys, passwords, tokens). Return only JSON {"hold":false,"redactions":[{"entry":12,"text":"exact span","reason":"secret"}]} or {"hold":true}.`;
 
 const personalPrompt = ROUTE_PROMPT.replace('and stays on their own machine', '') + privateRouting;
 export const personalTag = `${ROUTE_TAG_PREFIX}${PERSONAL}`;
@@ -1016,6 +1019,7 @@ export async function planSession(
       proposal,
       ...recordOptions,
     });
+    if (!checked) return { status: 'stale', input, calls, tokens };
     proposal = checked.proposal;
     calls += checked.calls;
     sensitivityReport = {

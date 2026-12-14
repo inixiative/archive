@@ -2007,6 +2007,10 @@ export class ArchiveStore {
       );
     }
     return {
+      personalScope:
+        !snapshot.lineage && !overrides.personal && !alwaysPersonal(snapshot)
+          ? personalScope(routing)
+          : undefined,
       entries,
       map,
       evidence,
@@ -2070,12 +2074,7 @@ export class ArchiveStore {
     const startProject = evidence?.startProjectId;
     return {
       archiveId,
-      ...(personalPublishing(routing) &&
-      !snapshot.lineage &&
-      !context.overrides.personal &&
-      !alwaysPersonal(snapshot)
-        ? { personalScope: personalScope(routing) }
-        : {}),
+      ...(context.personalScope ? { personalScope: context.personalScope } : {}),
       digest: row.digest,
       session: {
         title: snapshot.title,
@@ -2168,7 +2167,8 @@ export class ArchiveStore {
     const { row, snapshot } = session;
     const { entries, plan: prior, governing, rebuilding, deferred } = context;
     // The planner's indices describe the session as it read it.
-    if (row.digest !== body.digest) return { status: 'stale' };
+    const scope = context.personalScope;
+    if (row.digest !== body.digest || scope !== body.personalScope) return { status: 'stale' };
     // Nothing new to plan re-applies the plan as it stands (a person's decision changed).
     const reapply =
       body.through === context.from - 1 && Boolean(prior) && !body.proposal?.parts.length;
@@ -2279,16 +2279,9 @@ export class ArchiveStore {
       if (!recorded) return { status: 'stale' };
       return { status: 'valid', notes: result.notes, parts: [], holds };
     }
-    const scope = personalScope(routing);
-    if (body.personalScope && scope !== body.personalScope) return { status: 'stale' };
     const published = publishedParts(result.plan, entries, context.foreign, sticky).filter(
       (part) =>
-        !part.organizations.includes(PERSONAL) ||
-        (scope &&
-          scope === body.personalScope &&
-          !snapshot.lineage &&
-          !alwaysPersonal(snapshot) &&
-          (body.preview || result.plan.checked)),
+        !part.organizations.includes(PERSONAL) || (scope && (body.preview || result.plan.checked)),
     );
     const parts = published.map((part) => {
       const owners = routing.organizations.filter((o) => part.organizations.includes(o.id));

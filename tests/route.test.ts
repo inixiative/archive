@@ -77,9 +77,11 @@ const session = (
 /** The planner answers from `plans`; the sensitivity pass finds nothing unless `checks` says. */
 const scripted = (plans: (ProposedPlan | string | Error)[], checks: string[] = []) => {
   const seen: string[] = [];
+  const checkContexts: string[] = [];
   const model: SuggestModel = {
     model: 'claude-sonnet-5-5',
-    async decide({ key, input }) {
+    async decide({ key, input, context }) {
+      if (key === 'archive-sensitivity') checkContexts.push(context ?? '');
       if (key === 'archive-sensitivity')
         return { content: checks.shift() ?? '{"hold": false, "redactions": []}' };
       seen.push(input);
@@ -88,7 +90,7 @@ const scripted = (plans: (ProposedPlan | string | Error)[], checks: string[] = [
       return { content: typeof next === 'string' ? next : JSON.stringify(next) };
     },
   };
-  return { model, seen };
+  return { model, seen, checkContexts };
 };
 const plan = (parts: ProposedPlan['parts'], extra: Partial<ProposedPlan> = {}): ProposedPlan => ({
   parts,
@@ -1714,6 +1716,32 @@ test('private hosting sends only validated personal parts under a matching user 
     ).toThrow();
     const { store, archive } = await setup({ config });
     const ask = { from: 0, to: 0, organizations: ['personal'], publishPersonal: true };
+    const changed = await store.capture(
+      session('switch', [{ kind: 'user', text: 'My tea recipe' }], { projectId: 'inixiative' }),
+    );
+    const switched = await planSession(
+      {
+        ...archive,
+        routingInput: (body) => store.routingInput(body.archiveId, routing, body.key),
+      },
+      scripted([plan([ask])]).model,
+      changed.id,
+    );
+    expect(switched.status).toBe('stale');
+    const swapped = await planSession(
+      {
+        ...archive,
+        routingInput: (body) =>
+          store.routingInput(
+            body.archiveId,
+            { ...config, destinations: [{ ...destination, resourceId: Bun.randomUUIDv7() }] },
+            body.key,
+          ),
+      },
+      scripted([plan([ask])]).model,
+      changed.id,
+    );
+    expect(swapped.status).toBe('stale');
     for (const [name, part, answer] of [
       [
         'confirmed',
@@ -1734,12 +1762,15 @@ test('private hosting sends only validated personal parts under a matching user 
         session(name, [{ kind: 'user', text: 'My tea recipe KEYHERE' }], { projectId: 'other' }),
       );
       if (name === 'local') await store.tag(id, { add: ['route:personal'] });
-      const { model } = scripted(
+      const { model, checkContexts } = scripted(
         [plan([{ ...part, organizations: [...part.organizations] }])],
         [answer],
       );
       const result = await planSession(archive, model, id);
-      if (name === 'confirmed') expect(result.status).toBe('valid');
+      if (name === 'confirmed') {
+        expect(result.status).toBe('valid');
+        expect(checkContexts[0]).toContain('Vlad');
+      }
       expect(await remote.head(id)).toBeUndefined();
     }
     const rows = await store.list({ exempt: 'include', parts: 'only' });
