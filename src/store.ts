@@ -109,6 +109,13 @@ const summarize = (snapshot: ArchiveSnapshot, settings: ArchiveSettings) => {
 };
 type Summary = ReturnType<typeof summarize>;
 
+const personalTag = `${ROUTE_TAG_PREFIX}${PERSONAL}`;
+const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
+  lineage &&
+  list.find(
+    (e) => (lineage.toolUseId && e.callId === lineage.toolUseId) || e.id === lineage.parentEntryId,
+  )?.id;
+
 const toChunk = (row: {
   id: string;
   entryId: string;
@@ -1917,14 +1924,8 @@ export class ArchiveStore {
       organizations: new Set(
         overrideTags.map((t) => t.slice(ROUTE_TAG_PREFIX.length)).filter((o) => known.has(o)),
       ),
-      personal: overrideTags.includes(`${ROUTE_TAG_PREFIX}${PERSONAL}`),
+      personal: overrideTags.includes(personalTag),
     };
-    const bySpawn = (list: typeof entries, lineage?: ArchiveSnapshot['lineage']) =>
-      lineage &&
-      list.find(
-        (e) =>
-          (lineage.toolUseId && e.callId === lineage.toolUseId) || e.id === lineage.parentEntryId,
-      )?.id;
     const childRows = await this.db.archive.findMany({
       where: {
         partOf: null,
@@ -2495,11 +2496,7 @@ export class ArchiveStore {
       },
     });
     const parentOf = (summary: Summary) =>
-      archiveKey({
-        sourceId: summary.sourceId,
-        source: summary.source,
-        sessionId: summary.lineage!.parentSessionId,
-      });
+      this.relatedId(summary, summary.lineage!.parentSessionId);
     const waiting = rows.filter((r) => !r.routingPlan && (r.summary as Summary).lineage);
     const planned = new Set(
       (
@@ -2576,13 +2573,7 @@ export class ArchiveStore {
     });
     const related = children.map((c) => c.id);
     if (summary.lineage && summary.lineage.kind !== 'part')
-      related.push(
-        archiveKey({
-          sourceId: summary.sourceId,
-          source: summary.source,
-          sessionId: summary.lineage.parentSessionId,
-        }),
-      );
+      related.push(this.relatedId(summary, summary.lineage.parentSessionId));
     await tx.routingPlan.updateMany({
       where: { archiveId: { in: related }, due: null },
       data: { due: 'related' },
@@ -2592,42 +2583,58 @@ export class ArchiveStore {
    * Whether a part may publish as far as the sensitivity pass goes: its session's plan records
    * that the pass checked every window, under the pass's current charter and the plan's model.
    */
-  async sensitivityChecked(partId: string) {
+  async sensitivityChecked(partId: string, destination?: string) {
     const row = await this.db.archive.findUnique({
       where: { id: partId },
-      select: { partOf: true },
+      select: { partOf: true, routedTo: true },
     });
-    if (!row?.partOf) return false;
-    // A personal override takes effect before the scheduler has re-planned each
-    // descendant. Never send an old part during that interval.
-    const seen = new Set<string>();
-    let id = row.partOf;
-    while (!seen.has(id)) {
+    if (
+      !row?.partOf ||
+      !row.routedTo.length ||
+      (destination && !row.routedTo.includes(destination))
+    )
+      return false;
+    const session = await this.db.archive.findUnique({
+      where: { id: row.partOf },
+      select: {
+        summary: true,
+        tagEdits: { where: { tag: personalTag, added: true }, select: { tag: true } },
+        routingPlan: { select: { plan: true, by: true } },
+      },
+    });
+    const source = session?.routingPlan;
+    if (
+      !session ||
+      !source?.plan ||
+      session.tagEdits.length ||
+      storedPlanSchema.parse(source.plan).checked !== sensitivityKey(source.by)
+    )
+      return false;
+    // A parent decision takes effect before the scheduler has re-planned its children.
+    const seen = new Set([row.partOf]);
+    let summary = session.summary as Summary;
+    while (summary.lineage) {
+      if (summary.lineage.kind === 'part') return false;
+      const id = this.relatedId(summary, summary.lineage.parentSessionId);
+      if (seen.has(id)) return false;
       seen.add(id);
-      const owner = await this.db.archive.findUnique({
-        where: { id },
-        select: {
-          summary: true,
-          tagEdits: {
-            where: { tag: `${ROUTE_TAG_PREFIX}${PERSONAL}`, added: true },
-            select: { tag: true },
-          },
-          routingPlan: id === row.partOf ? { select: { plan: true, by: true } } : false,
-        },
-      });
-      if (!owner || owner.tagEdits.length) return false;
-      const source = owner.routingPlan;
+      const parent = await this.plannedSession(id);
       if (
-        id === row.partOf &&
-        (!source?.plan || storedPlanSchema.parse(source.plan).checked !== sensitivityKey(source.by))
+        !parent?.plan ||
+        !parent.row.routingPlan ||
+        parent.plan.checked !== sensitivityKey(parent.row.routingPlan.by) ||
+        parent.row.tagEdits.some((e) => e.added && e.tag === personalTag)
       )
         return false;
-      const summary = owner.summary as Summary;
-      if (!summary.lineage) return true;
-      if (summary.lineage.kind === 'part') return false;
-      id = this.relatedId(summary, summary.lineage.parentSessionId);
+      const entries = parent.snapshot.entries;
+      const spawn = bySpawn(entries, summary.lineage);
+      if (!spawn) return false;
+      const reach = planReach(parent.plan, entries, spawn);
+      if (destination ? !reach.has(destination) : !row.routedTo.some((o) => reach.has(o)))
+        return false;
+      summary = parent.row.summary as Summary;
     }
-    return false;
+    return true;
   }
   /**
    * A person read this plan; it leaves the review queue until it changes. Entries held for a bad

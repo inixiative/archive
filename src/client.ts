@@ -156,9 +156,6 @@ export async function publishArchive(
     )
       throw Error('The source collector is not linked to this shared project');
   }
-  // Only a part whose plan the sensitivity pass checked publishes, whichever client recorded it.
-  if (!(await store.sensitivityChecked(id)))
-    throw new Error('Not checked by the sensitivity pass: its plan records no check');
   const receiptKey = destinationIdentity(destination);
   let sent = false;
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -180,6 +177,8 @@ export async function publishArchive(
     if (!queued) throw new Error('Pending archive is unavailable');
     if (typeof routing.publish !== 'string' && queued.snapshot.projectId !== listed.projectId)
       throw new Error('Pending revision belongs to a different project');
+    if (!(await store.sensitivityChecked(id, destination.organizationId)))
+      throw new Error('Not checked by the sensitivity pass or outside the current parent scope');
     const acknowledged = await ingest(
       destination,
       { previousDigest, snapshot: queued.snapshot },

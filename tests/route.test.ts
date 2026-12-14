@@ -788,6 +788,11 @@ test('S2: a subagent whose spawn can’t be found holds; a parent re-routed pers
   const childPart = parts.find((p) => p.partOf === found);
   if (!childPart) throw Error('Expected a published child part');
   expect(await store.sensitivityChecked(childPart.id)).toBe(true);
+  expect(await store.sensitivityChecked(childPart.id, 'inixiative')).toBe(false);
+  await store.resetPlan(rootId);
+  expect(await store.sensitivityChecked(childPart.id)).toBe(false);
+  await planSession(archive, scripted([plan([all])]).model, rootId);
+  expect(await store.sensitivityChecked(childPart.id)).toBe(true);
   await store.tag(rootId, { add: ['route:personal'] });
   expect(await store.sensitivityChecked(childPart.id)).toBe(false);
   const due = async () =>
