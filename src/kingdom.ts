@@ -1,9 +1,15 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { kingdomUrl, pairInstallation, SignetClient } from '@inixiative/signet';
+import {
+  heldSignetCredential,
+  kingdomUrl,
+  pairInstallation,
+  SignetClient,
+} from '@inixiative/signet';
 import type { RegisteredResource, RequestedOwner } from '@inixiative/signet/contracts';
 import { z } from 'zod';
-import type { ArchiveDestination } from './config';
+import { type ArchiveDestination, PERSONAL } from './config';
+import type { KingdomRoute } from './remote';
 
 type KingdomDestination = Extract<ArchiveDestination, { kind: 'kingdom' }>;
 type Library = { integrationId: string; resourceId: string; name: string };
@@ -116,11 +122,24 @@ export async function pairWithKingdom(input: Pairing) {
     integrationId: paired.integrationId,
     credentialFile: paired.credentialFile,
     libraries: await writableLibraries(paired.credentialFile),
-    next: 'archive connect --kind kingdom --url KINGDOM --credential-file FILE --integration-id ID --resource-id ID --project-id PROJECT',
+    next: 'archive connect --kind kingdom --url KINGDOM --credential-file FILE --integration-id ID --resource-id ID --organization-id ID',
   };
 }
 
+class PersonalOwnerMismatch extends Error {}
+export async function verifyPersonalOwner(destination: KingdomDestination) {
+  if (destination.organizationId !== PERSONAL) return;
+  const owner = (await heldSignetCredential(destination.credentialFile))?.owner;
+  if (
+    !destination.personalUserId ||
+    owner?.ownerModel !== 'User' ||
+    owner.userId !== destination.personalUserId
+  )
+    throw new PersonalOwnerMismatch('Pair the local Archive under the same personal user');
+}
+
 export async function verifyKingdomDestination(destination: KingdomDestination) {
+  await verifyPersonalOwner(destination);
   const libraries = await writableLibraries(destination.credentialFile);
   if (
     !libraries.some(
@@ -158,7 +177,7 @@ export async function pairedLibraries(directory: string) {
 /** The Kingdom destination for a library, through whichever held Signet grants writing to it. */
 export async function pairedDestination(
   directory: string,
-  route: { organizationId: string; integrationId: string; resourceId: string },
+  route: KingdomRoute,
 ): Promise<KingdomDestination> {
   for (const credentialFile of heldSignets(directory)) {
     const destination: KingdomDestination = {
@@ -171,7 +190,8 @@ export async function pairedDestination(
       await verifyKingdomDestination(destination);
       return destination;
     } catch (error) {
-      if (!(error instanceof KingdomGrantMissing)) throw error;
+      if (!(error instanceof KingdomGrantMissing || error instanceof PersonalOwnerMismatch))
+        throw error;
     }
   }
   throw new KingdomGrantMissing();

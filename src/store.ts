@@ -4,6 +4,7 @@ import {
   alwaysPersonal,
   cleanupFor,
   destinationIdentity,
+  personalPublishing,
   type Routing,
   sessionOrganizations,
 } from './config';
@@ -34,6 +35,8 @@ import { partSnapshot } from './parts';
 import {
   holdPersonalTalk,
   PERSONAL,
+  personalScope,
+  personalTag,
   planReach,
   publishedParts,
   type RecordPlanBody,
@@ -109,7 +112,6 @@ const summarize = (snapshot: ArchiveSnapshot, settings: ArchiveSettings) => {
 };
 type Summary = ReturnType<typeof summarize>;
 
-const personalTag = `${ROUTE_TAG_PREFIX}${PERSONAL}`;
 const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
   lineage &&
   list.find(
@@ -2068,6 +2070,12 @@ export class ArchiveStore {
     const startProject = evidence?.startProjectId;
     return {
       archiveId,
+      ...(personalPublishing(routing) &&
+      !snapshot.lineage &&
+      !context.overrides.personal &&
+      !alwaysPersonal(snapshot)
+        ? { personalScope: personalScope(routing) }
+        : {}),
       digest: row.digest,
       session: {
         title: snapshot.title,
@@ -2271,22 +2279,32 @@ export class ArchiveStore {
       if (!recorded) return { status: 'stale' };
       return { status: 'valid', notes: result.notes, parts: [], holds };
     }
-    const published = publishedParts(result.plan, entries, context.foreign, sticky);
+    const scope = personalScope(routing);
+    if (body.personalScope && scope !== body.personalScope) return { status: 'stale' };
+    const published = publishedParts(result.plan, entries, context.foreign, sticky).filter(
+      (part) =>
+        !part.organizations.includes(PERSONAL) ||
+        (scope &&
+          scope === body.personalScope &&
+          !snapshot.lineage &&
+          !alwaysPersonal(snapshot) &&
+          (body.preview || result.plan.checked)),
+    );
     const parts = published.map((part) => {
       const owners = routing.organizations.filter((o) => part.organizations.includes(o.id));
+      const cut = partSnapshot(
+        snapshot,
+        {
+          ...part,
+          projects: new Set(owners.flatMap((o) => o.projects)),
+          kingdomProjects: new Map(owners.flatMap((o) => Object.entries(o.kingdomProjects ?? {}))),
+          roster: owners.flatMap((o) => o.roster ?? []),
+        },
+        result.plan.redactions,
+      );
+      if (part.organizations.includes(PERSONAL)) cut.tags.push(personalTag, `private:${scope}`);
       return {
-        snapshot: partSnapshot(
-          snapshot,
-          {
-            ...part,
-            projects: new Set(owners.flatMap((o) => o.projects)),
-            kingdomProjects: new Map(
-              owners.flatMap((o) => Object.entries(o.kingdomProjects ?? {})),
-            ),
-            roster: owners.flatMap((o) => o.roster ?? []),
-          },
-          result.plan.redactions,
-        ),
+        snapshot: cut,
         organizations: part.organizations,
       };
     });
@@ -2549,7 +2567,12 @@ export class ArchiveStore {
   async routingContextKey(routing: Routing) {
     // `personalSpans` too: a switch between hold and redact re-validates every plan's parts.
     return digest(
-      JSON.stringify([routing.organizations, routing.personalSpans, await this.projectMapKey()]),
+      JSON.stringify([
+        routing.organizations,
+        routing.personalSpans,
+        await this.projectMapKey(),
+        ...(personalPublishing(routing) ? [personalScope(routing)] : []),
+      ]),
     ).slice(0, 32);
   }
   /** Marks the plans of a session's parent and subagents due: a change to its plan moves theirs. */
@@ -2599,13 +2622,14 @@ export class ArchiveStore {
       select: {
         summary: true,
         tagEdits: { where: { tag: personalTag, added: true }, select: { tag: true } },
-        routingPlan: { select: { plan: true, by: true } },
+        routingPlan: { select: { plan: true, by: true, status: true } },
       },
     });
     const source = session?.routingPlan;
     if (
       !session ||
       !source?.plan ||
+      source.status !== 'valid' ||
       session.tagEdits.length ||
       storedPlanSchema.parse(source.plan).checked !== sensitivityKey(source.by)
     )
@@ -2621,7 +2645,7 @@ export class ArchiveStore {
       const parent = await this.plannedSession(id);
       if (
         !parent?.plan ||
-        !parent.row.routingPlan ||
+        parent.row.routingPlan?.status !== 'valid' ||
         parent.plan.checked !== sensitivityKey(parent.row.routingPlan.by) ||
         parent.row.tagEdits.some((e) => e.added && e.tag === personalTag)
       )

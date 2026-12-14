@@ -96,12 +96,15 @@ export function signetKingdom(options: {
     executed,
     stop: () => server.stop(true),
     /** Writes the Signet's credential and key where `pair` would under the directory. */
-    async hold(directory: string) {
+    async hold(directory: string, userId?: string) {
       const kingdomDirectory = join(directory, `127.0.0.1:${server.port}`);
       const keyFile = join(kingdomDirectory, 'installation-key.json');
       const file = signetCredentialFile(kingdomDirectory, signetId);
       await writePrivateJson(keyFile, generateSignetKey());
       await writePrivateJson(file, {
+        ...(userId
+          ? { owner: { ownerModel: 'User', userId, organizationId: null, spaceId: null } }
+          : {}),
         url: origin,
         signetId,
         keyFile,

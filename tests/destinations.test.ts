@@ -119,17 +119,17 @@ test('destination endpoints list delivery, libraries, connect and remove through
     expect(await archive.connectDestination(route)).toEqual(connected);
     connectDestination(config.destinationsFile, {
       kind: 'archive',
-      organizationId: 'personal',
-      url: 'https://personal.example',
-      tokenEnv: 'PERSONAL_TOKEN',
+      organizationId: 'acme',
+      url: 'https://acme.example',
+      tokenEnv: 'ACME_TOKEN',
     });
     // Connecting declares the organization; which projects it owns is set separately.
     expect((await archive.organizations()).organizations).toEqual([
       { id: 'inixiative', projects: [] },
-      { id: 'personal', projects: [] },
+      { id: 'acme', projects: [] },
     ]);
     await archive.setOrganization({ id: 'inixiative', projects: ['inixiative'] });
-    await archive.setOrganization({ id: 'personal', projects: ['personal'] });
+    await archive.setOrganization({ id: 'acme', projects: ['acme'] });
 
     // Only parts publish: each session here is routed whole by its plan.
     const routed = async (projectId: string, sessionId: string, organization = projectId) => {
@@ -140,7 +140,7 @@ test('destination endpoints list delivery, libraries, connect and remove through
     const delivered = await routed('inixiative', 'delivered');
     const stale = await routed('inixiative', 'stale');
     await routed('inixiative', 'new');
-    await routed('personal', 'personal');
+    await routed('acme', 'acme');
     // Not planned: publishes nowhere, counts nowhere.
     await store.capture(snapshot('inixiative', 'unplanned'));
     const identity = destinationIdentity(saved);
@@ -162,26 +162,26 @@ test('destination endpoints list delivery, libraries, connect and remove through
       {
         configured: true,
         kind: 'archive',
-        organizationId: 'personal',
-        url: 'https://personal.example/',
-        tokenEnv: 'PERSONAL_TOKEN',
+        organizationId: 'acme',
+        url: 'https://acme.example/',
+        tokenEnv: 'ACME_TOKEN',
         delivered: 0,
         pending: 1,
       },
     ]);
     expect(
-      (await archive.destinations({ organizationId: 'personal' })).destinations.map(
+      (await archive.destinations({ organizationId: 'acme' })).destinations.map(
         (d) => d.organizationId,
       ),
-    ).toEqual(['personal']);
+    ).toEqual(['acme']);
     expect(JSON.stringify(await archive.destinations())).not.toContain('credentialFile');
 
     expect(await archive.removeDestination(route)).toEqual({ removed: true });
     expect(await archive.removeDestination(route)).toEqual({ removed: false });
     expect(readRouting(config.destinationsFile).destinations.map((d) => d.organizationId)).toEqual([
-      'personal',
+      'acme',
     ]);
-    expect(await archive.removeOrganization('personal')).toEqual({ removed: true });
+    expect(await archive.removeOrganization('acme')).toEqual({ removed: true });
     expect(readRouting(config.destinationsFile)).toEqual({
       organizations: [{ id: 'inixiative', projects: ['inixiative'] }],
       destinations: [],
@@ -190,6 +190,23 @@ test('destination endpoints list delivery, libraries, connect and remove through
       cleanupFor: {},
       personalSpans: 'hold',
     });
+    const userId = Bun.randomUUIDv7();
+    const privateHost = signetKingdom({
+      libraries: [{ integrationId, resourceId, name: 'My Archive' }],
+    });
+    try {
+      await privateHost.hold(config.kingdomDirectory, userId);
+      const personal = { ...route, organizationId: 'personal', personalUserId: userId };
+      await archive.connectDestination(personal);
+      const list = await archive.destinations({ organizationId: 'personal' });
+      expect(list.destinations.map((d) => d.organizationId)).toEqual(['personal']);
+      expect(readRouting(config.destinationsFile).organizations.map((o) => o.id)).toEqual([
+        'inixiative',
+      ]);
+      expect(await archive.removeDestination(personal)).toEqual({ removed: true });
+    } finally {
+      privateHost.stop();
+    }
     await expect(
       archive.request('destinations/remove', { ...route, organizationId: undefined }),
     ).rejects.toMatchObject({ status: 400 });

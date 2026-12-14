@@ -99,11 +99,13 @@ const plan = (parts: ProposedPlan['parts'], extra: Partial<ProposedPlan> = {}): 
 });
 /** `redact`: tests of how redactions publish, with personal-only talk redacted, not held. */
 const redacting: Routing = { ...routing, personalSpans: 'redact' };
-const setup = async (options: { personalSpans?: Routing['personalSpans'] } = {}) => {
+const setup = async (
+  options: { personalSpans?: Routing['personalSpans']; config?: Routing } = {},
+) => {
   const store = await freshStore();
   await store.updateSettings({ captureToolCallsAndResults: false });
   await store.setProjectMap(map);
-  const config = options.personalSpans === 'redact' ? redacting : routing;
+  const config = options.config ?? (options.personalSpans === 'redact' ? redacting : routing);
   const archive: RoutingArchive = {
     routingInput: (body) => store.routingInput(body.archiveId, config, body.key),
     recordPlan: (body) => store.recordPlan(body, config),
@@ -1661,3 +1663,120 @@ test('Muse is personal only: no model call, no part, and no organization whateve
   }
   expect(seen).toHaveLength(0);
 });
+
+test('private hosting sends only validated personal parts under a matching user Signet', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'personal-host-'));
+  const remote = await freshStore('remote');
+  const integrationId = Bun.randomUUIDv7(),
+    resourceId = Bun.randomUUIDv7(),
+    personalUserId = Bun.randomUUIDv7();
+  const kingdom = signetKingdom({
+    libraries: [{ resourceId, integrationId, name: 'Hosted Archive' }],
+    execute: async ({ input }) =>
+      remote.capture(input.snapshot, { previousDigest: input.previousDigest ?? null }),
+  });
+  try {
+    const destination = {
+      organizationId: 'personal',
+      kind: 'kingdom' as const,
+      personalUserId,
+      url: kingdom.origin,
+      integrationId,
+      resourceId,
+      credentialFile: await kingdom.hold(directory, personalUserId),
+    };
+    const config = routingSchema.parse({
+      ...routing,
+      publish: 'on',
+      cleanup: 'off',
+      destinations: [destination],
+    });
+    expect(() =>
+      routingSchema.parse({
+        ...config,
+        organizations: [...config.organizations, { id: 'personal', projects: [] }],
+      }),
+    ).toThrow();
+    expect(() =>
+      routingSchema.parse({
+        ...config,
+        destinations: [
+          destination,
+          { ...destination, organizationId: 'inixiative', personalUserId: undefined },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      routingSchema.parse({
+        ...config,
+        destinations: [{ ...destination, personalUserId: undefined }],
+      }),
+    ).toThrow();
+    const { store, archive } = await setup({ config });
+    const ask = { from: 0, to: 0, organizations: ['personal'], publishPersonal: true };
+    for (const [name, part, answer] of [
+      [
+        'confirmed',
+        ask,
+        '{"hold":false,"redactions":[{"entry":0,"text":"KEYHERE","reason":"secret"}]}',
+      ],
+      ['ambiguous', { ...ask, publishPersonal: false }, ''],
+      ['unknown', { ...ask, organizations: [] }, ''],
+      ['mixed', { ...ask, organizations: ['personal', 'inixiative'] }, ''],
+      ['sensitive', { ...ask, sensitive: true }, ''],
+      ['failed', ask, 'unreadable'],
+      ['missing', ask, '{"hold":false}'],
+      ['malformed', ask, '{"hold":false,"redactions":"not an array"}'],
+      ['held', ask, '{"hold":true}'],
+      ['local', ask, ''],
+    ] as const) {
+      const { id } = await store.capture(
+        session(name, [{ kind: 'user', text: 'My tea recipe KEYHERE' }], { projectId: 'other' }),
+      );
+      if (name === 'local') await store.tag(id, { add: ['route:personal'] });
+      const { model } = scripted(
+        [plan([{ ...part, organizations: [...part.organizations] }])],
+        [answer],
+      );
+      const result = await planSession(archive, model, id);
+      if (name === 'confirmed') expect(result.status).toBe('valid');
+      expect(await remote.head(id)).toBeUndefined();
+    }
+    const rows = await store.list({ exempt: 'include', parts: 'only' });
+    expect(rows.map((r) => r.routedTo)).toEqual([['personal']]);
+    const row = rows[0]!;
+    expect(sessionDestinations(config, { ...row, routedTo: ['personal', 'inixiative'] })).toEqual(
+      [],
+    );
+    const wrong = { ...destination, personalUserId: Bun.randomUUIDv7() };
+    const replacement = {
+      ...wrong,
+      credentialFile: await kingdom.hold(join(directory, 'other'), wrong.personalUserId),
+    };
+    await expect(
+      publishArchive(store, row.id, replacement, { ...config, destinations: [replacement] }),
+    ).rejects.toThrow('different owner');
+    await expect(
+      publishArchive(
+        store,
+        row.id,
+        { ...destination, credentialFile: replacement.credentialFile },
+        config,
+      ),
+    ).rejects.toThrow('same personal user');
+    await expect(
+      publishArchive(store, row.id, wrong, { ...config, destinations: [wrong] }),
+    ).rejects.toThrow('different owner');
+    expect(kingdom.executed).toHaveLength(0);
+    await publishArchive(store, row.id, destination, config);
+    await syncArchives(store, config);
+    expect(kingdom.executed).toHaveLength(1);
+    const copy = (await remote.read(row.id))?.snapshot;
+    expect(copy?.tags).toContain('route:personal');
+    expect(copy?.entries[0]?.text).toContain('My tea recipe');
+    expect(JSON.stringify(copy)).not.toContain('KEYHERE');
+  } finally {
+    kingdom.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 60000);

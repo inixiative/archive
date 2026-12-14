@@ -1,5 +1,7 @@
 # Archive routing: an agentic pass over each session artifact (spec v2, Aron 2026-11-01; built)
 
+For private hosting see [Personal hosting](../README.md#optional-personal-hosting). A planner proposal needs an explicit `publishPersonal` and only the Personal destination. Uncertainty and overrides keep their local meaning. A successful independent sensitivity check binds the part to that user, library and prompt revision. The hosted write requires the same individual owner on both Archives.
+
 v1 (two signals must agree, whole-session skip) is superseded by Aron's 11-01 direction; v1's measurements still stand and feed v2 as evidence.
 
 ## The rule, one paragraph
@@ -66,7 +68,7 @@ Pass bar before go-live: every row matches, and every redaction on a sample of 3
 
 ## Not in v1
 
-A hosted personal Archive (none exists; personal = local); "another Kingdom" routing (UE is a direct Render Archive); the lens `tags` field ships with the exposure, after routing. Required alongside, not deferred: collector coverage of pool subscription homes (`foundry/.foundry/kingdom/subscriptions/*/claude`), so raw pool transcripts are captured.
+"Another Kingdom" routing (UE is a direct Render Archive); the lens `tags` field ships with the exposure, after routing. Required alongside, not deferred: collector coverage of pool subscription homes (`foundry/.foundry/kingdom/subscriptions/*/claude`), so raw pool transcripts are captured.
 
 ## v3: changes from the adversarial review (ROUTING.review.md, verdict REVISE; claims spot-checked in code)
 

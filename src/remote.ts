@@ -65,7 +65,12 @@ export type MaintenanceStatus = {
 };
 /** A project routed to a hosted Archive library through Kingdom. */
 /** An organization's Kingdom library: where that organization's sessions publish. */
-export type KingdomRoute = { organizationId: string; integrationId: string; resourceId: string };
+export type KingdomRoute = {
+  personalUserId?: string;
+  organizationId: string;
+  integrationId: string;
+  resourceId: string;
+};
 
 export class ArchiveRequestError extends Error {
   constructor(

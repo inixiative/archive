@@ -115,7 +115,19 @@ Foundry writes its captures to the local Archive server through `@inixiative/arc
 
 One archive per organization, not per project. `destinations.json` declares `organizations` (each an `id`, the `projects` it owns, a project belonging to at most one, and an optional `roster` of coworkers' names) and `destinations` (each naming its `organizationId`). There is no backwards compatibility: a `destinations.json` written before 0.23.0 (a bare list of destinations with `projectId`) is refused until it is rewritten in this shape.
 
-**What publishes is a session's parts, as its routing plan says.** Every session is kept whole here (the personal Archive). A routing planner (below) cuts each session into **parts**, contiguous entry ranges, and gives each part the organizations whose work it is, several when it is work for each; anything not clearly some organization's stays personal, on this machine. A part is its own local row (`<sessionId>#part-<first entry id>`, lineage `kind: "part"` with `firstEntryId`/`lastEntryId`, `partOf` its session) holding the range's entries with the plan's prunes and redactions applied, its own title, no recorded references, only its organizations' `project:` tags and projectId, and never tool activity. The session itself publishes nowhere, and neither does a session with no plan yet or one whose plan was held: an unplanned session publishes nowhere. `project:` tags are for search only and never route. Parts stay out of local listings, search (`parts: "include" | "only"` asks for them), suggestions and retention, are superseded with their session, and go when it is deleted.
+**What publishes is a session's parts, as its routing plan says.** The local Archive keeps each whole session. A routing planner (below) cuts each session into **parts**, contiguous entry ranges, and gives each part the organizations whose work it is, several when it is work for each; uncertain entries stay on this machine. A part is its own local row (`<sessionId>#part-<first entry id>`, lineage `kind: "part"` with `firstEntryId`/`lastEntryId`, `partOf` its session) holding the range's entries with the plan's prunes and redactions applied, its own title, no recorded references, only its organizations' `project:` tags and projectId, and never tool activity. The session itself publishes nowhere, and neither does a session with no plan yet or one whose plan was held: an unplanned session publishes nowhere. `project:` tags are for search only and never route. Parts stay out of local listings, search (`parts: "include" | "only"` asks for them), suggestions and retention, are superseded with their session, and go when it is deleted.
+
+### Optional Personal hosting
+
+In Kingdom, select Personal and open Integrations → Connect Archive. Pair this machine under that same user with a Signet for the new private library. Use the user ID and library IDs from that pairing.
+
+```sh
+archive connect --kind kingdom --url "$KINGDOM_API" --credential-file "$PERSONAL_SIGNET_FILE" \
+  --organization-id personal --personal-user-id "$USER_ID" \
+  --integration-id "$ARCHIVE_ID" --resource-id "$LIBRARY_ID"
+```
+
+With publishing on, this enables a separate private destination. The planner must explicitly select Personal and a second check must approve the contents. Reviews, uncertain classifications, manual local holds, unresolved children, sensitive entries and unplanned sessions stay local. Earlier local decisions do not authorize new uploads. Replacing the private library requires fresh decisions. The original stays on the machine. The project-only publish setting excludes Personal.
 
 ### Routing plans
 

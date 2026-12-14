@@ -11,7 +11,9 @@ import {
   sessionOrganizations,
 } from './config';
 import type { ArchiveSnapshot } from './index';
+import { verifyPersonalOwner } from './kingdom';
 import { ArchiveRequestError, type RoutingPreview, refusalDetail, type SyncResult } from './remote';
+import { PERSONAL, personalScope, personalTag } from './route';
 import { type ArchiveStore, RevisionCompacted } from './store';
 
 export { type ArchiveDestination, archiveDestinationSchema } from './config';
@@ -53,6 +55,7 @@ export async function archiveRequest(
 }
 
 const kingdomSignet = async (destination: KingdomDestination) => {
+  await verifyPersonalOwner(destination);
   const signet = await SignetClient.fromFile(destination.credentialFile);
   if (signet.url !== kingdomUrl(destination.url))
     throw new Error('The Signet credential belongs to a different Kingdom');
@@ -140,6 +143,8 @@ export async function publishArchive(
     !sessionDestinations(routing, listed).some(
       (d) =>
         d.organizationId === destination.organizationId &&
+        (d.kind !== 'kingdom' ||
+          (destination.kind === 'kingdom' && d.personalUserId === destination.personalUserId)) &&
         destinationIdentity(d) === destinationIdentity(destination),
     )
   )
@@ -177,6 +182,12 @@ export async function publishArchive(
     if (!queued) throw new Error('Pending archive is unavailable');
     if (typeof routing.publish !== 'string' && queued.snapshot.projectId !== listed.projectId)
       throw new Error('Pending revision belongs to a different project');
+    if (
+      queued.snapshot.tags.includes(personalTag) !== (destination.organizationId === PERSONAL) ||
+      (destination.organizationId === PERSONAL &&
+        !queued.snapshot.tags.includes(`private:${personalScope(routing)}`))
+    )
+      throw new Error('Pending revision belongs to a different owner');
     if (!(await store.sensitivityChecked(id, destination.organizationId)))
       throw new Error('Not checked by the sensitivity pass or outside the current parent scope');
     const acknowledged = await ingest(

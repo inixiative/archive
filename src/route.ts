@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { alwaysPersonal, type Routing } from './config';
+import {
+  alwaysPersonal,
+  destinationIdentity,
+  PERSONAL,
+  personalPublishing,
+  type Routing,
+} from './config';
 import {
   evidenceByOrganization,
   evidencedOrganizations,
@@ -13,8 +19,7 @@ import type { ArchiveEntry, ArchiveSnapshot } from './index';
 import { PERSONAL_ONLY_REASONS, REDACTION_REASONS, type Redaction } from './parts';
 import { pool, type SuggestModel, type TokenUsage } from './suggest';
 
-/** The organization a part stays in when it is no organization's: this machine only. */
-export const PERSONAL = 'personal';
+export { PERSONAL };
 /** The routing planner's model: Claude Sonnet 5.5 at low effort on the personal Claude login. */
 export const DEFAULT_ROUTE_MODEL = 'claude-sonnet-5-5';
 export const ROUTE_EFFORT = 'low';
@@ -72,6 +77,7 @@ export const planPartSchema = z.strictObject({
   firstEntryId: z.string().min(1).max(256),
   lastEntryId: z.string().min(1).max(256),
   organizations: z.array(z.string().min(1).max(64)).min(1).max(50),
+  personalScope: z.string().length(64).optional(),
   sensitive: z.boolean().default(false),
   confidence: z.number().min(0).max(1).default(0.5),
   rationale: z.string().max(500).default(''),
@@ -122,6 +128,7 @@ export const proposedPlanSchema = z.object({
         to: z.number().int().nonnegative(),
         /** Empty means personal. */
         organizations: z.array(z.string()).max(50),
+        publishPersonal: z.boolean().optional(),
         sensitive: z.boolean().optional(),
         /**
          * Set by the sensitivity pass: `personal` (it said hold) keeps the part personal and
@@ -178,6 +185,7 @@ export type RoutingEntry = {
 };
 /** What the planner reads for one session: the delta since its plan, and the context around it. */
 export type RoutingInput = {
+  personalScope?: string;
   archiveId: string;
   digest: string;
   session: {
@@ -214,13 +222,15 @@ const evidenceLine = (evidence: OrganizationEvidence | undefined) =>
     .join(', ') || 'none';
 
 /** The stable part of every request: the organizations, their projects and coworkers. */
-export function routeContext(organizations: RoutingInput['organizations']) {
+export function routeContext(organizations: RoutingInput['organizations'], privateArchive = false) {
   return `## Organizations\n${organizations
     .map(
       (o) =>
         `- ${o.id}: projects ${o.projects.join(', ') || '(none)'}${o.roster.length ? `; coworkers ${o.roster.join(', ')}` : ''}`,
     )
-    .join('\n')}\n- ${PERSONAL}: everything else; stays on this machine`;
+    .join(
+      '\n',
+    )}\n- ${PERSONAL}: everything else${privateArchive ? ' (private upload requires explicit approval)' : '; stays on this machine'}`;
 }
 
 export function renderRoutingInput(input: RoutingInput) {
@@ -427,7 +437,23 @@ export function validatePlan(proposal: ProposedPlan, context: ValidationContext)
     const unsure = organizations.includes(PERSONAL) || Boolean(part.sensitive);
     if (unsure && organizations.some((o) => o !== PERSONAL))
       notes.push(`${label}: personal or sensitive beside an organization, kept personal`);
+    const publishPersonal =
+      personalPublishing(context.routing) &&
+      !context.overrides.personal &&
+      !context.parentReach &&
+      part.publishPersonal &&
+      !part.sensitive &&
+      !held &&
+      part.organizations.length === 1 &&
+      part.organizations[0] === PERSONAL &&
+      !entries
+        .slice(part.from, part.to + 1)
+        .some(
+          (e) =>
+            context.clipped?.has(e.id) || stickySensitive.has(e.id) || context.foreign.has(e.id),
+        );
     const stored: PlanPart = {
+      ...(publishPersonal ? { personalScope: personalScope(context.routing) } : {}),
       firstEntryId: idAt(part.from)!,
       lastEntryId: idAt(part.to)!,
       organizations: unsure ? [PERSONAL] : organizations.filter((o) => known.has(o)),
@@ -456,6 +482,7 @@ export function validatePlan(proposal: ProposedPlan, context: ValidationContext)
       context.from > 0 &&
       idAt(context.from - 1) === context.prior?.throughEntryId &&
       last.lastEntryId === context.prior?.throughEntryId &&
+      last.personalScope === stored.personalScope &&
       JSON.stringify([...last.organizations].sort()) ===
         JSON.stringify([...stored.organizations].sort())
     ) {
@@ -505,6 +532,15 @@ export function validatePlan(proposal: ProposedPlan, context: ValidationContext)
         organizations = organizations.filter((o) => !outside.includes(o));
         if (!organizations.length) organizations = [PERSONAL];
       }
+    }
+    if (
+      part.personalScope &&
+      (context.overrides.personal ||
+        context.parentReach ||
+        part.personalScope !== personalScope(context.routing))
+    ) {
+      const { personalScope: _, ...local } = part;
+      return { ...local, organizations };
     }
     return { ...part, organizations };
   });
@@ -593,7 +629,13 @@ export function publishedParts(
   const pruned = new Set(plan.prune.map((p) => p.entryId));
   const out: PublishedPart[] = [];
   for (const part of plan.parts) {
-    const organizations = part.organizations.filter((o) => o !== PERSONAL);
+    const organizations =
+      part.personalScope &&
+      !part.sensitive &&
+      part.organizations.length === 1 &&
+      part.organizations[0] === PERSONAL
+        ? [PERSONAL]
+        : part.organizations.filter((o) => o !== PERSONAL);
     const from = index.get(part.firstEntryId);
     const to = index.get(part.lastEntryId);
     if (!organizations.length || from === undefined || to === undefined) continue;
@@ -685,6 +727,7 @@ export type RecordPlanBody = {
   assumeParentReach?: string[];
   /** `sensitivityKey` when the sensitivity pass checked this proposal (`planSession` sets it). */
   checked?: string;
+  personalScope?: string;
 };
 export type RecordPlanResult = {
   status: 'valid' | 'held' | 'stale';
@@ -770,7 +813,7 @@ async function sensitivityPass(
   let held = 0;
   let unreadable = 0;
   for (const [i, part] of pre.parts.entries()) {
-    const organizations = part.organizations.filter((o) => o !== PERSONAL);
+    const organizations = part.organizations;
     const entries = (pre.snapshots[i]?.entries ?? []).flatMap((e) => shown.get(e.id) ?? []);
     if (!organizations.length || !entries.length) continue;
     const holder = proposal.parts.find(
@@ -789,7 +832,7 @@ async function sensitivityPass(
     try {
       const result = await model.decide({
         key: 'archive-sensitivity',
-        instructions: SENSITIVITY_PROMPT,
+        instructions: organizations.includes(PERSONAL) ? privateCheck : SENSITIVITY_PROMPT,
         context: sensitivityContext(
           input.organizations.filter((o) => organizations.includes(o.id)),
         ),
@@ -810,7 +853,7 @@ async function sensitivityPass(
     // Anything but an explicit `hold: false` with well-formed redactions holds the part: an answer
     // the pass can't read is a redaction it can't apply.
     const indices = new Set(entries.map((e) => e.index));
-    const items = answer && Array.isArray(answer.redactions) ? answer.redactions : answer ? [] : [];
+    const items = Array.isArray(answer?.redactions) ? answer.redactions : [];
     const read = items.map((r) => {
       const redaction = (r ?? {}) as { entry?: unknown; text?: unknown; reason?: unknown };
       const entry =
@@ -835,7 +878,12 @@ async function sensitivityPass(
       hold('personal');
       continue;
     }
-    if (!answer || answer.hold !== false || read.some((r) => r === undefined)) {
+    if (
+      !answer ||
+      answer.hold !== false ||
+      !Array.isArray(answer.redactions) ||
+      read.some((r) => r === undefined)
+    ) {
       unreadable++;
       hold('unreadable');
       continue;
@@ -845,6 +893,26 @@ async function sensitivityPass(
   return { proposal, tokens, calls, held, unreadable };
 }
 
+const privateRouting = `
+The user paired a private Personal Archive. For clearly personal, non-sensitive entries only, set "organizations":["personal"] and "publishPersonal":true to publish there. When in doubt leave publishPersonal absent. Never mark work, sensitive, mixed or ambiguous content for private upload. Redact all secrets.`;
+const privateCheck = `Check these entries before they leave the user's machine for their private Personal Archive. Hold work for any organization, sensitive material and anything uncertain. Redact every secret (keys, passwords, tokens). Return only JSON {"hold":false,"redactions":[{"entry":12,"text":"exact span","reason":"secret"}]} or {"hold":true}.`;
+
+const personalPrompt = ROUTE_PROMPT.replace('and stays on their own machine', '') + privateRouting;
+export const personalTag = `${ROUTE_TAG_PREFIX}${PERSONAL}`;
+export function personalScope(routing: Routing) {
+  const target = routing.destinations.find((d) => d.organizationId === PERSONAL);
+  if (!personalPublishing(routing) || target?.kind !== 'kingdom') return undefined;
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        destinationIdentity(target),
+        target.personalUserId,
+        personalPrompt,
+        privateCheck,
+      ]),
+    )
+    .digest('hex');
+}
 export async function planSession(
   archive: RoutingArchive,
   model: SuggestModel,
@@ -866,6 +934,7 @@ export async function planSession(
   const base = {
     archiveId,
     digest: input.digest,
+    ...(input.personalScope ? { personalScope: input.personalScope } : {}),
     through: input.through,
     key,
     by: model.model,
@@ -908,7 +977,7 @@ export async function planSession(
       .map((tag) => tag.slice(ROUTE_TAG_PREFIX.length))
       .filter((o) => input.organizations.some((known) => known.id === o)),
   );
-  if (!input.prior && !reach.size)
+  if (!input.prior && !reach.size && !input.personalScope)
     return {
       ...(await archive.recordPlan({
         ...base,
@@ -923,8 +992,8 @@ export async function planSession(
   try {
     const result = await model.decide({
       key: 'archive-route',
-      instructions: ROUTE_PROMPT,
-      context: routeContext(input.organizations),
+      instructions: input.personalScope ? personalPrompt : ROUTE_PROMPT,
+      context: routeContext(input.organizations, !!input.personalScope),
       input: renderRoutingInput(input),
     });
     content = result.content;

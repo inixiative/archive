@@ -18,7 +18,7 @@ export const TEST_DATABASES = [
   'main',
   'remote',
   'serve',
-  'personal',
+  'acme',
   'inixiative',
   'userevidence',
 ] as const;

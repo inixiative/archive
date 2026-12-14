@@ -153,7 +153,7 @@ test('hosted auth, compacted revisions, concurrent-write conflicts and bounded s
 test('three organizations stay isolated; projects no organization owns remain local', async () => {
   const local = await freshStore();
   const instances = [];
-  for (const projectId of ['personal', 'inixiative', 'userevidence'] as const) {
+  for (const projectId of ['acme', 'inixiative', 'userevidence'] as const) {
     await freshStore(projectId);
     instances.push({
       projectId,
@@ -167,7 +167,7 @@ test('three organizations stay isolated; projects no organization owns remain lo
   process.env.ARCHIVE_ROUTING_TEST_TOKEN = token;
   try {
     // Each session is planned to its own organization; one no plan routes stays here.
-    for (const projectId of ['personal', 'inixiative', 'userevidence', 'unknown']) {
+    for (const projectId of ['acme', 'inixiative', 'userevidence', 'unknown']) {
       const { id } = await local.capture(snapshot(projectId, projectId));
       if (projectId !== 'unknown') await routeWhole(local, id, [projectId]);
     }

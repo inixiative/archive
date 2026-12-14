@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { UNROUTED } from './index';
 
+export const PERSONAL = 'personal';
 const projectId = z
   .string()
   .min(1)
@@ -49,16 +50,22 @@ export const kingdomDestinationSchema = z.strictObject({
   kind: z.literal('kingdom'),
   organizationId,
   url: z.url(),
+  personalUserId: z.uuid().optional(),
   credentialFile: z.string().max(4096).refine(isAbsolute, 'credentialFile must be absolute'),
   integrationId: z.uuid(),
   resourceId: z.uuid(),
 });
-export const archiveDestinationSchema = z.union([archiveDestination, kingdomDestinationSchema]);
+export const archiveDestinationSchema = z
+  .union([archiveDestination, kingdomDestinationSchema])
+  .refine(
+    (d) => (d.organizationId === PERSONAL) === (d.kind === 'kingdom' && Boolean(d.personalUserId)),
+    'Personal requires a Kingdom Signet and its user id',
+  );
 export type ArchiveDestination = z.infer<typeof archiveDestinationSchema>;
 
 /** The projects an organization owns. A project belongs to at most one organization. */
 export const organizationSchema = z.strictObject({
-  id: organizationId,
+  id: organizationId.refine((id) => id !== PERSONAL, 'Personal is not an organization'),
   projects: z.array(projectId).max(1000),
   /** Explicit collector id -> shared Kingdom project UUID. A repository name or tag is never a link. */
   kingdomProjects: z.record(projectId, z.uuid()).optional(),
@@ -127,11 +134,25 @@ export const routingSchema = z
         owners.set(shared, org.id);
       }
     }
+    const personal = routing.destinations.filter((d) => d.organizationId === PERSONAL);
+    if (
+      personal.length > 1 ||
+      (personal[0] &&
+        routing.destinations.some(
+          (d) => d !== personal[0] && destinationIdentity(d) === destinationIdentity(personal[0]!),
+        ))
+    )
+      ctx.addIssue({ code: 'custom', message: 'Personal requires a single private library' });
     for (const d of routing.destinations)
-      if (!ids.includes(d.organizationId))
+      if (d.organizationId !== PERSONAL && !ids.includes(d.organizationId))
         ctx.addIssue({ code: 'custom', message: `Unknown organization ${d.organizationId}` });
   });
 export type Routing = z.output<typeof routingSchema>;
+export const personalPublishing = (routing: Routing) =>
+  routing.publish === 'on' &&
+  routing.destinations.some(
+    (d) => d.kind === 'kingdom' && d.organizationId === PERSONAL && !!d.personalUserId,
+  );
 export type Organization = z.infer<typeof organizationSchema>;
 const noRouting = (): Routing => ({
   organizations: [],
@@ -202,6 +223,8 @@ export const alwaysPersonal = (session: Pick<RoutedArchive, 'source' | 'runtime'
 export function sessionOrganizations(routing: Routing, session: RoutedArchive): string[] {
   if (!session.partOf || alwaysPersonal(session)) return [];
   const routed = new Set(session.routedTo ?? []);
+  if (routed.has(PERSONAL))
+    return routed.size === 1 && personalPublishing(routing) ? [PERSONAL] : [];
   return routing.organizations.filter((o) => routed.has(o.id)).map((o) => o.id);
 }
 
@@ -279,7 +302,10 @@ export function connectDestination(file: string, input: unknown) {
   const destination = archiveDestinationSchema.parse(input);
   destination.url = destinationUrl(destination.url).href;
   const routing = readRouting(file);
-  if (!routing.organizations.some((o) => o.id === destination.organizationId))
+  if (
+    destination.organizationId !== PERSONAL &&
+    !routing.organizations.some((o) => o.id === destination.organizationId)
+  )
     routing.organizations.push({ id: destination.organizationId, projects: [] });
   const identity = destinationIdentity(destination);
   const index = routing.destinations.findIndex((item) =>

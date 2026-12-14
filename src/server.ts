@@ -94,6 +94,7 @@ const recordPlanSchema = z.strictObject({
   dryRun: z.boolean().optional(),
   preview: z.boolean().optional(),
   assumeParentReach: z.array(z.string().min(1).max(64)).max(50).optional(),
+  personalScope: z.string().length(64).optional(),
   checked: z.string().min(1).max(64).optional(),
 });
 const routingDueSchema = z.strictObject({
@@ -125,9 +126,10 @@ const claimFulfilSchema = claimSession.extend({ claimant: z.string().min(1).max(
 const claimStateSchema = claimSession.extend({ modifiedAt: z.number().optional() });
 const tagRemoveSchema = tagDefinitionSchema.pick({ tag: true, actorId: true });
 const destinationListSchema = z.strictObject({
-  organizationId: organizationSchema.shape.id.optional(),
+  organizationId: kingdomDestinationSchema.shape.organizationId.optional(),
 });
 const kingdomRouteSchema = kingdomDestinationSchema.pick({
+  personalUserId: true,
   organizationId: true,
   integrationId: true,
   resourceId: true,
