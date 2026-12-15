@@ -12,6 +12,7 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type ClaudePrimedConfig, ClaudePrimedSessions } from '@inixiative/agent-session';
+import { isProcessAlive } from './config';
 import { DEFAULT_ROUTE_MODEL, ROUTE_BASE_INSTRUCTIONS, ROUTE_EFFORT } from './route';
 import type { SuggestModel } from './suggest';
 
@@ -71,14 +72,6 @@ const transcriptsOf = (cwd: string, configDir?: string) => {
     return undefined;
   }
 };
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const OWNER = '.owner';
 const RUN_DIRECTORY = /^(?:suggest|route)-[0-9a-f-]{36}$/;
 
@@ -101,7 +94,7 @@ export function sweepDecisionRuns(parent: string, configDir?: string, role?: 'su
     try {
       pid = Number(readFileSync(join(dir, OWNER), 'utf8').trim());
     } catch {}
-    if (pid && alive(pid)) continue;
+    if (pid && isProcessAlive(pid)) continue;
     const transcripts = transcriptsOf(dir, configDir);
     if (transcripts) rmSync(transcripts, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });

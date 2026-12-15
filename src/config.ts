@@ -178,6 +178,29 @@ export function readTokenFile(path: string) {
 export const destinationToken = (destination: z.infer<typeof archiveDestination>) =>
   destination.tokenFile ? readTokenFile(destination.tokenFile) : process.env[destination.tokenEnv!];
 
+export const isLoopbackHost = (hostname: string) =>
+  hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+
+/** True when `pid` is a live process owned by the current user (ESRCH = gone, EPERM = another user). */
+export function isProcessAlive(pid: number) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Writes `content` to `file` atomically via a unique sibling temp file and rename. */
+export function writeFileAtomic(file: string, content: string, mode = 0o600) {
+  mkdirSync(dirname(file), { recursive: true, mode: mode === 0o600 ? 0o700 : 0o755 });
+  const temp = `${file}.${Bun.randomUUIDv7()}.tmp`;
+  writeFileSync(temp, content, { mode, flag: 'wx' });
+  renameSync(temp, file);
+  chmodSync(file, mode);
+}
+
 export function destinationUrl(input: string) {
   const url = new URL(input);
   if (
@@ -185,8 +208,7 @@ export function destinationUrl(input: string) {
     url.password ||
     url.search ||
     url.hash ||
-    (url.protocol !== 'https:' &&
-      !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname)))
   )
     throw new Error('Archive destination requires HTTPS or loopback HTTP and no URL credentials');
   if (!url.pathname.endsWith('/')) url.pathname += '/';
@@ -290,11 +312,7 @@ export type DescribedDestination = ReturnType<typeof describeDestination>;
 
 function writeRouting(file: string, input: Routing) {
   const routing = routingSchema.parse(input);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${Bun.randomUUIDv7()}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(routing, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-  renameSync(temp, file);
-  chmodSync(file, 0o600);
+  writeFileAtomic(file, `${JSON.stringify(routing, null, 2)}\n`, 0o600);
   return routing;
 }
 

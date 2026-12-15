@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -8,9 +7,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -27,6 +24,7 @@ import {
   git,
   UNROUTED,
 } from './collector';
+import { writeFileAtomic } from './config';
 import type { ProjectMap } from './evidence';
 import { TRANSCRIPT_SOURCES, type TranscriptSource } from './import';
 import { repositorySlug } from './tags';
@@ -116,6 +114,11 @@ export const agentsConfigSchema = z
         limit: z.number().int().min(1).max(10_000).optional(),
       })
       .optional(),
+    /**
+     * The local auto-updater (`archive update --watch`), installed beside the collectors when
+     * declared: it polls npm for newer released versions and updates the local server and CLI.
+     */
+    updater: z.strictObject({}).optional(),
   })
   .refine(
     (c) => new Set(c.collectors.map((x) => x.name)).size === c.collectors.length,
@@ -128,11 +131,7 @@ export const readAgents = (file: string): AgentsConfig | undefined =>
   existsSync(file) ? agentsConfigSchema.parse(JSON.parse(readFileSync(file, 'utf8'))) : undefined;
 export function writeAgents(file: string, input: AgentsConfig) {
   const config = agentsConfigSchema.parse(input);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${Bun.randomUUIDv7()}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-  renameSync(temp, file);
-  chmodSync(file, 0o600);
+  writeFileAtomic(file, `${JSON.stringify(config, null, 2)}\n`, 0o600);
   return config;
 }
 export function upsertCollector(config: AgentsConfig | undefined, collector: CollectorAgent) {
@@ -147,6 +146,8 @@ export interface AgentUnit {
   workingDirectory: string;
   stdout: string;
   stderr: string;
+  /** Environment variables baked into the supervisor unit when it needs tools off launchd's bare PATH. */
+  env?: Record<string, string>;
 }
 export interface AgentUnitOptions {
   home: string;
@@ -155,8 +156,29 @@ export interface AgentUnitOptions {
   cliPath?: string;
   /** The Claude CLI the router runs; defaults to the one on PATH now. */
   claudeBin?: string;
+  /** PATH embedded in units that invoke external tools (docker, bun); defaults to the install-time PATH. */
+  searchPath?: string;
 }
 export const packageCliPath = () => fileURLToPath(new URL('./cli.ts', import.meta.url));
+export const readPackageVersion = () =>
+  (
+    JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      version: string;
+    }
+  ).version;
+
+/**
+ * Install-time PATH for supervisor units that invoke external tools (`docker`, `bun`). Preserves
+ * caller PATH order first (dropping relative entries), then appends the runtime's directory so
+ * `bun` is reachable without shadowing binaries earlier on the user's PATH.
+ */
+function agentSearchPath(execPath = process.execPath, currentPath = process.env.PATH ?? '') {
+  const entries = [
+    ...currentPath.split(':').filter((entry) => entry.length > 0 && isAbsolute(entry)),
+    ...(isAbsolute(execPath) ? [dirname(execPath)] : []),
+  ];
+  return [...new Set(entries)].join(':');
+}
 
 const source = (c: CollectorAgent): CollectionSource => ({
   directory: c.directory,
@@ -276,12 +298,14 @@ export const ROUTER_WAKE_LIMIT = 30;
  */
 export function agentUnits(config: AgentsConfig, options: AgentUnitOptions): AgentUnit[] {
   const home = resolve(options.home);
+  const execPath = options.execPath ?? process.execPath;
+  const searchPath = options.searchPath ?? agentSearchPath(execPath);
   const claudeBin = config.router
     ? (options.claudeBin ?? Bun.which('claude') ?? undefined)
     : undefined;
-  const base = [options.execPath ?? process.execPath, options.cliPath ?? packageCliPath()];
+  const base = [execPath, options.cliPath ?? packageCliPath()];
   const homeArgs = home === resolve(defaultHome()) ? [] : ['--home', home];
-  const unit = (suffix: string, command: string[]): AgentUnit => {
+  const unit = (suffix: string, command: string[], env?: Record<string, string>): AgentUnit => {
     const label = AGENT_LABEL_PREFIX + suffix;
     return {
       label,
@@ -289,7 +313,12 @@ export function agentUnits(config: AgentsConfig, options: AgentUnitOptions): Age
       workingDirectory: home,
       stdout: join(home, 'logs', `${label}.out.log`),
       stderr: join(home, 'logs', `${label}.err.log`),
+      ...(env ? { env } : {}),
     };
+  };
+  const updaterEnv: Record<string, string> = {
+    ...(searchPath ? { PATH: searchPath } : {}),
+    ...(process.env.BUN_INSTALL ? { BUN_INSTALL: process.env.BUN_INSTALL } : {}),
   };
   return [
     ...(config.collectors.length ? [unit('collect', ['collect', '--watch'])] : []),
@@ -309,6 +338,15 @@ export function agentUnits(config: AgentsConfig, options: AgentUnitOptions): Age
           ]),
         ]
       : []),
+    ...(config.updater
+      ? [
+          unit(
+            'update',
+            ['update', '--watch'],
+            Object.keys(updaterEnv).length ? updaterEnv : undefined,
+          ),
+        ]
+      : []),
   ];
 }
 
@@ -316,6 +354,12 @@ const xml = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 export function renderPlist(unit: AgentUnit) {
   const string = (value: string) => `<string>${xml(value)}</string>`;
+  const envEntries = Object.entries(unit.env ?? {});
+  const envBlock = envEntries.length
+    ? `\n  <key>EnvironmentVariables</key>\n  <dict>\n${envEntries
+        .map(([k, v]) => `    <key>${xml(k)}</key>\n    ${string(v)}`)
+        .join('\n')}\n  </dict>`
+    : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -337,22 +381,27 @@ ${unit.args.map((arg) => `    ${string(arg)}`).join('\n')}
   <key>StandardOutPath</key>
   ${string(unit.stdout)}
   <key>StandardErrorPath</key>
-  ${string(unit.stderr)}
+  ${string(unit.stderr)}${envBlock}
 </dict>
 </plist>
 `;
 }
 
-// systemd expands % specifiers and $ variables even inside quotes.
+// systemd expands % specifiers everywhere; ExecStart also expands $, whereas Environment= treats $ literally.
 const systemdEscape = (value: string) => value.replace(/%/g, '%%').replace(/\$/g, '$$$$');
 const systemdQuote = (arg: string) =>
   `"${systemdEscape(arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"'))}"`;
+const systemdEnvQuote = (value: string) =>
+  `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 export function renderSystemdUnit(unit: AgentUnit) {
+  const envLines = Object.entries(unit.env ?? {})
+    .map(([k, v]) => `Environment=${systemdEnvQuote(`${k}=${v}`)}\n`)
+    .join('');
   return `[Unit]
 Description=Archive ${unit.label.slice(AGENT_LABEL_PREFIX.length)}
 
 [Service]
-ExecStart=${unit.args.map(systemdQuote).join(' ')}
+${envLines}ExecStart=${unit.args.map(systemdQuote).join(' ')}
 WorkingDirectory=${systemdEscape(unit.workingDirectory)}
 Restart=always
 RestartSec=30
@@ -372,6 +421,7 @@ const ownedLabel = (label: string) =>
   label === `${AGENT_LABEL_PREFIX}sync` ||
   label === `${AGENT_LABEL_PREFIX}route` ||
   label === `${AGENT_LABEL_PREFIX}collect` ||
+  label === `${AGENT_LABEL_PREFIX}update` ||
   // One unit per collector, before every collector ran in one process.
   label.startsWith(`${AGENT_LABEL_PREFIX}collect.`);
 /** Labels of Archive units present in a supervisor directory. */
@@ -416,9 +466,17 @@ export function planAgents(
   return plan;
 }
 
-export type AgentRunner = (argv: string[]) => { code: number; stdout: string; stderr: string };
-const spawnRunner: AgentRunner = (argv) => {
-  const run = Bun.spawnSync(argv, { stdout: 'pipe', stderr: 'pipe' });
+export type AgentRunner = (
+  argv: string[],
+  options?: { env?: Record<string, string | undefined>; timeoutMs?: number },
+) => { code: number; stdout: string; stderr: string };
+export const spawnRunner: AgentRunner = (argv, options) => {
+  const run = Bun.spawnSync(argv, {
+    ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
+    ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
   return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
 };
 export interface AgentHostOptions {
@@ -509,11 +567,7 @@ export function installAgents(config: AgentsConfig, options: AgentHostOptions = 
   const plan = planAgents(units, installed, h.platform, h.dir);
   h.remove(plan.remove);
   const previous = new Map(installed.map((i) => [i.label, i.content]));
-  const write = (file: string, content: string) => {
-    const temp = `${file}.${Bun.randomUUIDv7()}.tmp`;
-    writeFileSync(temp, content, { mode: 0o644, flag: 'wx' });
-    renameSync(temp, file);
-  };
+  const write = (file: string, content: string) => writeFileAtomic(file, content, 0o644);
   const loaded: string[] = [];
   const failed: { label: string; error: string }[] = [];
   // Write and load one unit at a time. A unit that fails to load gets its old file back (or none),

@@ -13,6 +13,7 @@ import {
   installAgents,
   machineProjectMap,
   readAgents,
+  readPackageVersion,
   uninstallAgents,
   upsertCollector,
   writeAgents,
@@ -37,6 +38,7 @@ import {
   archiveDestinationSchema,
   connectDestination,
   destinationsFile,
+  isLoopbackHost,
   kingdomDirectory,
   readRouting,
   removeOrganization,
@@ -52,6 +54,7 @@ import { pairingRequest, pairWithKingdom, verifyKingdomDestination } from './kin
 import { previewImports } from './preview';
 import { ArchiveClient, DEFAULT_URL } from './remote';
 import { startArchiveServer } from './server';
+import { runUpdate, waitWatchInterval } from './update';
 
 /** Applies pending schema migrations to the archive database. */
 export function migrate(databaseUrl: string) {
@@ -141,14 +144,43 @@ export async function runCli(args = Bun.argv.slice(2)) {
   });
   const home = resolve(v.home!),
     config = v.config ?? destinationsFile(home),
-    tokenFile = v['token-file'] ? resolve(v['token-file']) : join(home, 'server.token');
+    tokenFile = v['token-file'] ? resolve(v['token-file']) : join(home, 'server.token'),
+    startedVersion = readPackageVersion();
+  const watchLoop = async (
+    seconds: number,
+    watch: boolean,
+    step: () => Promise<number | undefined>,
+    onFinally?: () => Promise<void> | void,
+  ) => {
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    try {
+      do {
+        const waitSeconds = (await step()) ?? seconds;
+        if (
+          watch &&
+          (await waitWatchInterval(waitSeconds, () => stopped, { startedVersion })).versionChanged
+        )
+          break;
+      } while (watch && !stopped);
+    } finally {
+      await onFinally?.();
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
+    }
+  };
   // Not console.log: with Prisma loaded, console.log to a pipe stops at 64 KB.
   const output = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
   const command = positionals[0];
   if (v.help || !command) {
     process.stdout.write(
-      'Archive: init | up | down | serve | connect (setup) | preview | import | collect | repair | list | export | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
-        'up | down   (the local Archive: bundled compose.yaml with Postgres, data in --home)\n' +
+      'Archive: init | up | down | pull | update | serve | connect (setup) | preview | import | collect | repair | list | export | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
+        'up | down | pull   (the local Archive: bundled compose.yaml with Postgres, data in --home)\n' +
+        'update [--dry-run] [--watch]   (update a global Bun Archive install and its local Docker server to the latest npm release; --watch wakes hourly)\n' +
         'serve [--port 4700 --hostname 127.0.0.1] [--sync]   (DATABASE_URL; token from ARCHIVE_SERVER_TOKEN or --token-file)\n' +
         'import --file PATH --source codex|claude-code|muse|antigravity|chatgpt --project-id ID [--tag TAG]\n' +
         'collect --directory HISTORY --source codex|claude-code|muse|antigravity (--project-root CWD [--project-root ...] --project-id ID [--worktrees] [--subdirectories] | --catch-all) [--include GLOB ...] [--exclude GLOB ...] [--atlas] [--watch]\n' +
@@ -174,6 +206,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         'maintenance status | maintenance reclaim   (compaction left to do and table sizes; return freed space to the OS once compaction is done)\n' +
         'agents add-collector --name N --source codex|claude-code|muse|antigravity (--project-id ID --project-root DIR [--project-root ...] [--worktrees] [--subdirectories] [--former-root DIR ...] | --catch-all) [--directory HISTORY] [--atlas]   (former roots: where the checkouts used to live, for evidence only)\n' +
         'agents router [--concurrency N] [--limit N] | agents router off   (install the routing scheduler beside the collectors; --limit caps the sessions a wake plans, default 30)\n' +
+        'agents updater | agents updater off   (install the hourly auto-updater beside the collectors)\n' +
         'agents remove-collector --name N | folders [--include GLOB ...] [--exclude GLOB ...] | server --url URL | install | uninstall | status\n' +
         `Data commands talk to the Archive server at --url (default ${DEFAULT_URL}) with the token in --token-file (default <home>/server.token) or ARCHIVE_TOKEN.\n`,
     );
@@ -203,32 +236,24 @@ export async function runCli(args = Bun.argv.slice(2)) {
     output({ initialized: true, home, tokenFile });
     return;
   }
-  const packageVersion = () =>
-    (
-      JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-        version: string;
-      }
-    ).version;
-  if (command === 'up' || command === 'down') {
+  if (command === 'up' || command === 'down' || command === 'pull') {
     // The machine's one local Archive: the bundled compose file, with its data in the home.
     if (command === 'up') init();
     const compose = fileURLToPath(new URL('../compose.yaml', import.meta.url));
+    const archiveVersion = process.env.ARCHIVE_VERSION ?? readPackageVersion();
+    const composeCommand = {
+      up: { args: ['up', '--detach', '--wait'], result: { running: DEFAULT_URL, home } },
+      pull: { args: ['pull', 'archive'], result: { pulled: archiveVersion, home } },
+      down: { args: ['down'], result: { stopped: true } },
+    }[command];
     const run = Bun.spawnSync(
-      [
-        'docker',
-        'compose',
-        '--project-name',
-        'archive',
-        '--file',
-        compose,
-        ...(command === 'up' ? ['up', '--detach', '--wait'] : ['down']),
-      ],
+      ['docker', 'compose', '--project-name', 'archive', '--file', compose, ...composeCommand.args],
       {
         env: {
           ...process.env,
           ARCHIVE_DATA_DIR: home,
-          ARCHIVE_VERSION: process.env.ARCHIVE_VERSION ?? packageVersion(),
-          // Compose requires the variable even to stop; down never needs the real token.
+          ARCHIVE_VERSION: archiveVersion,
+          // Compose requires the variable even to stop or pull; neither needs the real token.
           ARCHIVE_SERVER_TOKEN: readToken() ?? 'x'.repeat(32),
         },
         stdout: 'inherit',
@@ -236,7 +261,26 @@ export async function runCli(args = Bun.argv.slice(2)) {
       },
     );
     if (!run.success) throw new Error(`docker compose ${command} failed`);
-    output(command === 'up' ? { running: DEFAULT_URL, home } : { stopped: true });
+    output(composeCommand.result);
+    return;
+  }
+  if (command === 'update') {
+    let lastNotice: string | undefined;
+    await watchLoop(3600, Boolean(v.watch), async () => {
+      try {
+        const result = await runUpdate({ home, dryRun: v['dry-run'] });
+        if (!v.watch || result.updated) output(result);
+        else if (result.reason === 'previously-failed' || result.reason === 'locked') {
+          const line = JSON.stringify({ update: result.reason, latest: result.latest });
+          if (lastNotice !== line) console.error(line);
+          lastNotice = line;
+        } else lastNotice = undefined;
+      } catch (error) {
+        if (!v.watch) throw error;
+        console.error(JSON.stringify({ update: 'failed', error: (error as Error).message }));
+      }
+      return undefined;
+    });
     return;
   }
   const databaseUrl = () => {
@@ -273,7 +317,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         } catch {
           console.error(JSON.stringify({ sync: 'unavailable' }));
         }
-        for (let i = 0; i < 30 && !stopped; i++) await Bun.sleep(1000);
+        await waitWatchInterval(30, () => stopped);
       }
     })();
     const stop = async () => {
@@ -492,6 +536,9 @@ export async function runCli(args = Bun.argv.slice(2)) {
               },
         ),
       );
+    } else if (action === 'updater') {
+      const { updater: _, ...rest } = base;
+      output(writeAgents(file, positionals[2] === 'off' ? rest : { ...rest, updater: {} }));
     } else if (action === 'server') {
       if (!v.url) throw new Error('agents server requires --url');
       output(writeAgents(file, { ...base, server: { url: v.url } }));
@@ -587,7 +634,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
     } else throw new Error('Unknown tags command; use --help');
   } else if (command === 'suggest') {
     // Session content goes to this machine's own Claude login, so only this machine's Archive is read.
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(v.url ?? DEFAULT_URL).hostname))
+    if (!isLoopbackHost(new URL(v.url ?? DEFAULT_URL).hostname))
       throw new Error('suggest reads only this machine’s Archive');
     const { runSuggestions } = await import('./suggest');
     const { claudeSuggestModel } = await import('./suggest-claude');
@@ -623,7 +670,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
     }
   } else if (command === 'route') {
     // Session content goes to this machine's own Claude login, so only this machine's Archive is read.
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(v.url ?? DEFAULT_URL).hostname))
+    if (!isLoopbackHost(new URL(v.url ?? DEFAULT_URL).hostname))
       throw new Error('route reads only this machine’s Archive');
     const action = positionals[1];
     if (action === 'plans') {
@@ -664,14 +711,10 @@ export async function runCli(args = Bun.argv.slice(2)) {
       }
       return;
     }
-    let stopped = false;
-    const stop = () => {
-      stopped = true;
-    };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-    try {
-      do {
+    await watchLoop(
+      120,
+      Boolean(v.watch),
+      async () => {
         try {
           // Evidence follows the machine's projects as they are now: worktree lists are cached
           // only until a repository's worktrees change.
@@ -689,14 +732,10 @@ export async function runCli(args = Bun.argv.slice(2)) {
           if (!v.watch) throw error;
           console.error(JSON.stringify({ route: 'unavailable', error: (error as Error).message }));
         }
-        // The scheduler wakes every two minutes; short waits allow prompt shutdown.
-        for (let i = 0; v.watch && !stopped && i < 120; i++) await Bun.sleep(1000);
-      } while (v.watch && !stopped);
-    } finally {
-      await model.close();
-      process.removeListener('SIGINT', stop);
-      process.removeListener('SIGTERM', stop);
-    }
+        return undefined;
+      },
+      () => model.close(),
+    );
   } else if (command === 'sync') {
     const results = await archive.sync(v['dry-run'] ? { dryRun: true } : {});
     if (v['dry-run']) {
@@ -812,13 +851,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
     const lastPrinted = new Map<string, CollectResult>();
     const failing = new Map<string, string>();
     let printedAt = 0;
-    let stopped = false;
-    const stop = () => {
-      stopped = true;
-    };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-    do {
+    await watchLoop(30, Boolean(v.watch), async () => {
       let groups: CollectionGroup[];
       try {
         groups = plan();
@@ -827,8 +860,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         console.error(
           JSON.stringify({ collect: 'agents.json unusable', error: (error as Error).message }),
         );
-        for (let i = 0; !stopped && i < 30; i++) await Bun.sleep(1000);
-        continue;
+        return 30;
       }
       const started = Date.now();
       const { results, failures } = await collectSessionsForGroups(groups, writer, { cache });
@@ -866,11 +898,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
       if (heartbeat || print.length) printedAt = Date.now();
       if (!v.watch && (failures.length || [...results.values()].some((r) => r.failed)))
         process.exitCode = 1;
-      // Short waits allow prompt shutdown; network requests have their own timeout.
-      for (let i = 0; v.watch && !stopped && i < 30; i++) await Bun.sleep(1000);
-    } while (v.watch && !stopped);
-    process.removeListener('SIGINT', stop);
-    process.removeListener('SIGTERM', stop);
+      return undefined;
+    });
   } else if (command === 'repair') {
     // Every collector once, as the collectors route today, taking over a session another project
     // holds only when its row holds another transcript (a subagent's, under its parent's key).

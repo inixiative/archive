@@ -24,6 +24,7 @@ import {
   packageCliPath,
   planAgents,
   readAgents,
+  readPackageVersion,
   renderPlist,
   renderSystemdUnit,
   uninstallAgents,
@@ -700,3 +701,67 @@ test('collect with no flags runs every collector; a failing history stops only i
     await instance.close();
   }
 }, 60_000);
+
+test('updater unit preserves caller PATH order, strips relative entries, escapes systemd env, and toggles via agents updater', async () => {
+  const home = temp();
+  const units = agentUnits(
+    { collectors: [codex], updater: {} },
+    { ...unitOptions(home), searchPath: '/custom/bin:/usr/local/bin:/usr/bin' },
+  );
+  const update = units.find((u) => u.label === 'com.inixiative.archive.update');
+  expect(update).toBeDefined();
+  expect(update!.args.slice(2)).toEqual(['update', '--watch', '--home', home]);
+  expect(update!.env?.PATH).toBe('/custom/bin:/usr/local/bin:/usr/bin');
+
+  // Default PATH keeps caller entries ahead of dirname(execPath) and drops relative entries like `.`.
+  const previousPath = process.env.PATH;
+  process.env.PATH = '.:/Users/me/.local/bin:/usr/local/bin:relative/dir';
+  try {
+    const ordered = agentUnits(
+      { collectors: [codex], updater: {} },
+      { home, execPath: '/Users/me/.bun/bin/bun', cliPath: '/pkg/src/cli.ts' },
+    ).find((u) => u.label === 'com.inixiative.archive.update');
+    expect(ordered?.env?.PATH).toBe('/Users/me/.local/bin:/usr/local/bin:/Users/me/.bun/bin');
+  } finally {
+    process.env.PATH = previousPath;
+  }
+
+  const plist = renderPlist(update!);
+  expect(plist).toContain('<key>EnvironmentVariables</key>');
+  expect(plist).toContain(
+    '<key>PATH</key>\n    <string>/custom/bin:/usr/local/bin:/usr/bin</string>',
+  );
+  if (process.platform === 'darwin') {
+    const file = join(temp(), 'update.plist');
+    writeFileSync(file, plist);
+    expect(Bun.spawnSync(['plutil', '-lint', file]).exitCode).toBe(0);
+  }
+
+  const service = renderSystemdUnit({ ...update!, env: { PATH: '/opt/$dir/100%:/usr/bin' } });
+  expect(service).toContain('Environment="PATH=/opt/$dir/100%%:/usr/bin"');
+  expect(readPackageVersion()).toMatch(/^\d+\.\d+\.\d+$/);
+
+  const dir = temp();
+  const { run } = fakeRunner();
+  const installed = installAgents(
+    { collectors: [codex], updater: {} },
+    { dir, platform: 'darwin', uid: 501, run, ...unitOptions(home) },
+  );
+  expect(installed.loaded).toContain('com.inixiative.archive.update');
+  const uninstalled = uninstallAgents({ home, dir, platform: 'darwin', uid: 501, run });
+  expect(uninstalled.removed).toContain('com.inixiative.archive.update');
+
+  const printed: unknown[] = [];
+  const write = spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    printed.push(JSON.parse(String(chunk)));
+    return true;
+  });
+  try {
+    await runCli(['agents', 'updater', '--home', home]);
+    expect(readAgents(join(home, 'agents.json'))?.updater).toEqual({});
+    await runCli(['agents', 'updater', 'off', '--home', home]);
+    expect(readAgents(join(home, 'agents.json'))?.updater).toBeUndefined();
+  } finally {
+    write.mockRestore();
+  }
+});
