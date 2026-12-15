@@ -7,7 +7,7 @@
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
         "@inixiative/agent-session": "^0.26.0",
-        "@inixiative/signet": "^0.34.0",
+        "@inixiative/signet": "^0.34.1",
         "@prisma/client": "^6.6.0",
         "js-tiktoken": "1.0.21",
         "prisma": "^6.6.0",
@@ -15,7 +15,7 @@
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.2",
-        "@inixiative/config": "^0.5.272",
+        "@inixiative/config": "^0.5.273",
         "@types/bun": "1.4.4",
         "lefthook": "2.1.9",
         "typescript": "6.0.3",
@@ -47,7 +47,7 @@
 
     "@inixiative/agent-session": ["@inixiative/agent-session@0.26.0", "", { "dependencies": { "@inixiative/json-rules": "^4.9.3", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.4.25", "zod": "4.3.6" } }, "sha512-Z5Ujl3o4fx27OqO97x+MAeR2uruyCm/n9JF869Qf9aCAZkfEzVCnqH31SiG7ofWqjPgV3WkzoFsZkF0MNlWDDg=="],
 
-    "@inixiative/config": ["@inixiative/config@0.5.272", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-vSxDlE/GWwhptGzCyT9vt9iAeK/rtcTQPfu8pCvA1EoltdiEw7ugO8jvQJXimH96kdrlOvUW1MrgJV2902qU7w=="],
+    "@inixiative/config": ["@inixiative/config@0.5.273", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-eRhEemSCrOdDXCcXNp8c5/EZav0m4p/qnTNVBOmm6PG0uxVVN9M7w3YQAhxehr91Y9yeSs3Hap6sdNRhT0Jf4w=="],
 
     "@inixiative/field-map": ["@inixiative/field-map@0.1.2", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-mOwd1xs26s/0kKWbE/+6WWkQKw+zfXHdqGQhFf0B35laaYertFS1FF1TH8/8i/RnYmjLW33BkBsjg78yBpXOsw=="],
 
@@ -55,7 +55,7 @@
 
     "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
 
-    "@inixiative/signet": ["@inixiative/signet@0.34.0", "", { "dependencies": { "@inixiative/field-map": "^0.1.2", "jose": "^6.2.3" }, "peerDependencies": { "@inixiative/json-rules": "^4.2.0", "zod": "^4.3.6" } }, "sha512-1TQpOEnOHpZ9CtmegpHgwBUreeuPB++6IwUGuN6M7eBfHCcYwSrPLpsuvNhLJJnTQQGmgxSpkQvfzSRoW8YQzA=="],
+    "@inixiative/signet": ["@inixiative/signet@0.34.1", "", { "dependencies": { "@inixiative/field-map": "^0.1.2", "jose": "^6.2.3" }, "peerDependencies": { "@inixiative/json-rules": "^4.2.0", "zod": "^4.3.6" } }, "sha512-rztwM1blii2jTBlidlInv3jc1Bcfz0IbA8BnxNNEgFGL6FF2c1agBeAYUlySvzA1MT2SDI0ziogUd//vcYsVsA=="],
 
     "@muse-code/sdk": ["@muse-code/sdk@1.4.25", "", { "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"] }, "sha512-S4SLkixE7u1AHyNAlBYBMYg4tGGl6nsvwlm7eGA1ZBIzkqpagC9uuxUs6MXnVKs2L2O/LXhKcYMkmXkxwSDxWw=="],
 
