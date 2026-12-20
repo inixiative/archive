@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
-    "@inixiative/agent-session": "^0.28.1",
+    "@inixiative/agent-session": "^0.28.2",
     "@inixiative/signet": "^0.37.0",
     "@prisma/client": "^6.6.0",
     "js-tiktoken": "1.0.21",
