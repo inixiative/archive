@@ -6,7 +6,7 @@
       "name": "@inixiative/archive",
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
-        "@inixiative/agent-session": "^0.28.3",
+        "@inixiative/agent-session": "^0.28.4",
         "@inixiative/signet": "^0.37.0",
         "@prisma/client": "^6.6.0",
         "js-tiktoken": "1.0.21",
@@ -15,7 +15,7 @@
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.2",
-        "@inixiative/config": "^0.5.287",
+        "@inixiative/config": "^0.5.288",
         "@types/bun": "1.4.4",
         "lefthook": "2.1.9",
         "typescript": "6.0.3",
@@ -97,9 +97,9 @@
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
-    "@inixiative/agent-session": ["@inixiative/agent-session@0.28.3", "", { "dependencies": { "@inixiative/json-rules": "^4.9.4", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.0", "zod": "4.3.6" } }, "sha512-6A64uZ4YuOA8ZL8IOFIanh1h6VorD5sWxZdrjYXV3OP78vDimAtDieLKhEQ8Qcgtro8VjJbw40baqWrcBxWyAA=="],
+    "@inixiative/agent-session": ["@inixiative/agent-session@0.28.4", "", { "dependencies": { "@inixiative/json-rules": "^4.9.4", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.0", "zod": "4.3.6" } }, "sha512-2Mv2N0xDbqCCt4oEn9w2kBi8ZJzC1B1DB34ZJZwCjkIizN1vB47pgVuQGdZA+szb01bWaiDVYBsj6HzDkrOoqA=="],
 
-    "@inixiative/config": ["@inixiative/config@0.5.287", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-1i7kbZzUvc0tKlBINYQ0wZefburNZVhNPfEmjj8NtJRMl0xihiS1GRanpVOjCy/6QeTOA9Mdmfsj4818i0gzhA=="],
+    "@inixiative/config": ["@inixiative/config@0.5.288", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-fDzwJjDtI/U/PrcXMb5xYsuHY1AEbz3CZTtAsRbV8t5lJA/iIJRV8d2dxsXYYrU+wh/hgt5pVFt0DnWxpWrZEg=="],
 
     "@inixiative/field-map": ["@inixiative/field-map@0.1.2", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-mOwd1xs26s/0kKWbE/+6WWkQKw+zfXHdqGQhFf0B35laaYertFS1FF1TH8/8i/RnYmjLW33BkBsjg78yBpXOsw=="],
 
