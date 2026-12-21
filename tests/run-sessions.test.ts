@@ -107,8 +107,11 @@ test('a session whose run tag a person removed is kept when run sessions go off'
 test('turning run sessions off deletes those already held, in batches, and resumes', async () => {
   const store = await freshStore();
   const runs = 105;
-  for (let n = 0; n < runs; n++)
-    await store.capture(session(`run-${n}`, [n % 2 ? RUN_TAGS.test : RUN_TAGS.foundry]));
+  await Promise.all(
+    Array.from({ length: runs }, (_, n) =>
+      store.capture(session(`run-${n}`, [n % 2 ? RUN_TAGS.test : RUN_TAGS.foundry])),
+    ),
+  );
   await store.capture(session('work-a'));
   await store.capture(session('work-b'));
   // Hand-tagged runs (a person's tag edit) count as listed.

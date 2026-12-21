@@ -1,10 +1,7 @@
 import { ArchiveStore } from '../src/store';
 
-const base = new URL(
-  process.env.ARCHIVE_TEST_DATABASE_URL ??
-    // The archive block's Postgres port from @inixiative/config.
-    'postgresql://archive:archive@127.0.0.1:6132/archive_test',
-);
+/** Set by the preload (tests/setup.ts), or by CI. */
+const base = new URL(process.env.ARCHIVE_TEST_DATABASE_URL!);
 
 /** A test database per name, so stores (and their extensions) never share one. */
 export const testDatabaseUrl = (name: string) => {

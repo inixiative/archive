@@ -38,7 +38,7 @@ In the table below, `<home>` is the `--home` directory (default `~/.local/share/
 | `ARCHIVE_POSTGRES_PASSWORD` | Compose (`compose.yaml`) | `archive` | Password for the bundled Compose Postgres database. |
 | `ARCHIVE_RUN` | `archive import`, writers using `@inixiative/archive/exemption` | unset | Stamps snapshots with `run:test`, `run:oracle`, or `run:foundry` when set to `test`, `oracle`, or `foundry`. |
 | `ARCHIVE_DEBUG` | CLI | unset | When set to a non-empty value (such as `1`), prints full error details instead of the short error summary. |
-| `ARCHIVE_TEST_DATABASE_URL` | `bun test tests` | `postgresql://archive:archive@127.0.0.1:6132/archive_test` | Base Postgres URL for isolated `archive_test_*` test databases. |
+| `ARCHIVE_TEST_DATABASE_URL` | `bun test tests` | a throwaway Postgres container per run | Base Postgres URL for isolated `archive_test_*` test databases. |
 | `CLAUDE_CONFIG_DIR` | `archive suggest` | `~/.claude` | Claude login directory for `suggest`. (`route` ignores this and uses the default `~/.claude` login unless `--claude-config-dir` is passed explicitly.) |
 | `BUN_INSTALL` | `archive update`, updater unit | `~/.bun` | Global Bun installation root checked before self-updating. |
 

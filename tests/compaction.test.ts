@@ -10,7 +10,7 @@ import {
 import { createArchiveHandler } from '../src/server';
 import type { ArchiveStore } from '../src/store';
 import { TOOL_ACTIVITY_OMISSION } from '../src/tool-activity';
-import { freshStore } from './db';
+import { freshStore, testDatabaseUrl } from './db';
 import { routeWhole, routing } from './routing';
 
 const token = 'synthetic-archive-test-token-0000000000';
@@ -336,13 +336,8 @@ test('the search index is rebuilt once compaction is done, and reclaim rewrites 
 test('maintenance and reclaim never overlap, and a search index build in progress is left alone', async () => {
   const store = await freshStore();
   await store.capture(session(turns));
-  const url = new URL(
-    process.env.ARCHIVE_TEST_DATABASE_URL ??
-      'postgresql://archive:archive@127.0.0.1:6132/archive_test',
-  );
-  url.pathname = `${url.pathname}_main`;
-  const holder = new Bun.SQL(url.href, { max: 1 });
-  const builder = new Bun.SQL(url.href, { max: 1 });
+  const holder = new Bun.SQL(testDatabaseUrl('main'), { max: 1 });
+  const builder = new Bun.SQL(testDatabaseUrl('main'), { max: 1 });
   const reserved = await holder.reserve();
   try {
     // A maintenance run in progress refuses a reclaim.
