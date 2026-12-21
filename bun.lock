@@ -6,7 +6,7 @@
       "name": "@inixiative/archive",
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
-        "@inixiative/agent-session": "^0.29.0",
+        "@inixiative/agent-session": "^0.29.1",
         "@inixiative/signet": "^0.37.0",
         "@prisma/client": "^6.6.0",
         "js-tiktoken": "1.0.21",
@@ -15,7 +15,7 @@
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.2",
-        "@inixiative/config": "^0.5.290",
+        "@inixiative/config": "^0.5.291",
         "@types/bun": "1.4.4",
         "lefthook": "2.1.9",
         "typescript": "6.0.3",
@@ -97,13 +97,13 @@
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
-    "@inixiative/agent-session": ["@inixiative/agent-session@0.29.0", "", { "dependencies": { "@inixiative/json-rules": "^4.9.4", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.0", "zod": "4.3.6" } }, "sha512-bxlRF7nf/tZiQ6EMX/uUfSiNn9FRA71n5g2/GpWBA0o1UebCnf7Jw88q49grY11Yb1yf8XoVuOVgzIhnbjRnQA=="],
+    "@inixiative/agent-session": ["@inixiative/agent-session@0.29.1", "", { "dependencies": { "@inixiative/json-rules": "^4.13.0", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.0", "zod": "4.3.6" } }, "sha512-1frQC0l8yZja4xrbz9IOBxztvgem26196G8XSTpCll8Cfbul40hqX2yjaqqEcCbR41+1STeyDpWkS0z079tQbw=="],
 
-    "@inixiative/config": ["@inixiative/config@0.5.290", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-HArwD1n4B4ScGGvk5+KbFd0NQM5giQjaxEaOKdCwy2c6YCYDaBe59QuwOn5xJ2mbf8xf1CfPdYc+E1TUpcVSQA=="],
+    "@inixiative/config": ["@inixiative/config@0.5.291", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-oP+xUaN/uL4MheDQjfw6OOh6YzZQVqMgdKxL2Pna+nRD63pRPcpn8VdwlE1VjG3tsCmfPv6H/Eye1wksLY890w=="],
 
     "@inixiative/field-map": ["@inixiative/field-map@0.1.2", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-mOwd1xs26s/0kKWbE/+6WWkQKw+zfXHdqGQhFf0B35laaYertFS1FF1TH8/8i/RnYmjLW33BkBsjg78yBpXOsw=="],
 
-    "@inixiative/json-rules": ["@inixiative/json-rules@4.9.4", "", { "dependencies": { "@date-fns/tz": "^1.4.1", "@inixiative/field-map": "^0.1.2", "date-fns": "^4.4.0", "fastest-levenshtein": "^1.0.16", "re2js": "^2.8.6" }, "peerDependencies": { "@prisma/client": ">=6.0.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@prisma/client", "typescript"] }, "sha512-VUZta9mW5BzWQiwf4+5mDGMwEcOba3+mhqLHiwe2vql810PybuCmPHUUjm3MPWUlqwI5LrXvP2AnI7sBOmFYWA=="],
+    "@inixiative/json-rules": ["@inixiative/json-rules@4.13.0", "", { "dependencies": { "@date-fns/tz": "^1.4.1", "@inixiative/field-map": "^0.1.3", "date-fns": "^4.4.0", "fastest-levenshtein": "^1.0.16", "re2js": "^2.8.6" }, "peerDependencies": { "@prisma/client": ">=6.0.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@prisma/client", "typescript"] }, "sha512-6aXdoUNHLSRcuywk3ulm/nkKFnF8X1/CgT8ft3vqQfpmVnhxx+/VcRrnhJlz9ryh4qxq9F+67hqVEEjjFt/zrQ=="],
 
     "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
 
@@ -228,6 +228,8 @@
     "zod": ["zod@4.6.5", "", {}, "sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q=="],
 
     "@inixiative/agent-session/zod": ["zod@4.3.6", "", {}, "sha512-rftlrkhHZOcjDwkGlnUtZZkvaPHCsDATp4pGpuOOMDaTdDDXF91wuVDJoWoPsKX/3YPQ5fHuF3STjcYyKr+Qhg=="],
+
+    "@inixiative/json-rules/@inixiative/field-map": ["@inixiative/field-map@0.1.3", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-cAWsaR15FvHQPLQKo6KSl4RQHvhfWJCXcen8FtqUFB5z+Yf4aMmogY1VYqqsE58rD9pcrTuzyo+dnjKCTwJRmQ=="],
 
     "nypm/citty": ["citty@0.2.2", "", {}, "sha512-+6vJA3L98yv+IdfKGZHBNiGW5KHn22e/JwID0Strsz8h4S/csAu/OuICwxrg44k5MRiZHWIo8XXuJgQTriRP4w=="],
 
