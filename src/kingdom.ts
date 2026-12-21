@@ -1,8 +1,8 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  authorizingServerOrigin,
   heldSignetCredential,
-  kingdomUrl,
   pairInstallation,
   SignetClient,
 } from '@inixiative/signet';
@@ -62,7 +62,8 @@ export function pairingRequest(input: {
   const configured = [
     ...new Set(
       input.destinations.flatMap((destination) =>
-        destination.kind === 'kingdom' && kingdomUrl(destination.url) === kingdomUrl(input.kingdom)
+        destination.kind === 'kingdom' &&
+        authorizingServerOrigin(destination.url) === authorizingServerOrigin(input.kingdom)
           ? [destination.resourceId]
           : [],
       ),

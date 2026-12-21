@@ -1,4 +1,4 @@
-import { kingdomUrl, SignetClient } from '@inixiative/signet';
+import { authorizingServerOrigin, SignetClient } from '@inixiative/signet';
 import {
   type ArchiveDestination,
   archiveDestinationSchema,
@@ -57,7 +57,7 @@ export async function archiveRequest(
 const kingdomSignet = async (destination: KingdomDestination) => {
   await verifyPersonalOwner(destination);
   const signet = await SignetClient.fromFile(destination.credentialFile);
-  if (signet.url !== kingdomUrl(destination.url))
+  if (signet.url !== authorizingServerOrigin(destination.url))
     throw new Error('The Signet credential belongs to a different Kingdom');
   return signet;
 };
