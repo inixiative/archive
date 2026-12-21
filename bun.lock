@@ -15,7 +15,7 @@
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.2",
-        "@inixiative/config": "^0.5.301",
+        "@inixiative/config": "^0.5.302",
         "@types/bun": "1.4.4",
         "lefthook": "2.1.9",
         "typescript": "6.0.3",
@@ -99,7 +99,7 @@
 
     "@inixiative/agent-session": ["@inixiative/agent-session@0.31.0", "", { "dependencies": { "@inixiative/json-rules": "^4.14.0", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.1", "zod": "4.3.6" } }, "sha512-juEFC1ibGnXjYsPou4Ek2Nen1K++E2j4z+2BorC5M5V2z8m3Rys1HRGK8hDnA4Ho2wb9Ornk5ScHXu2Z3njacQ=="],
 
-    "@inixiative/config": ["@inixiative/config@0.5.301", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-6hHBsnyG02BQ9OPKg2qPkDF3hSXZNa/tihC1NzUi1c6yoUNmpzsqfwhwYgrVuk8mGXSiSI3EOhROzVa29N0lPg=="],
+    "@inixiative/config": ["@inixiative/config@0.5.302", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-9YxoW0tTwZ5611z2tZyFKy1QPvxVIft+TNQ2Gj6XkEEuiamce0AEeRXuZPhefXLBKqh4yPeXZwcc7UTsUmf1lQ=="],
 
     "@inixiative/field-map": ["@inixiative/field-map@0.3.0", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-9wFw1dNYgFIgbIRsGz4Mts/g37kOnas9otK7+ofpiC5Zkv2W4QHGZH5E7oXhx4Iwu56gYwjcxqHN2zCPdQgPog=="],
 
