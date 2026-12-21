@@ -288,10 +288,9 @@ Every deployment runs the multi-arch (`amd64` and `arm64`) OCI image `ghcr.io/in
 
 **Footprint (`v0.38.0`):** 12,520 lines (515 KB) of production TypeScript across 25 files in `src/`; 11,864 lines (467 KB) across `tests/` (233 tests, 1,661 assertions across 26 test files running against real Postgres).
 
-Tests create isolated `archive_test_*` databases in Postgres (`127.0.0.1:6132` by default, or set `ARCHIVE_TEST_DATABASE_URL`):
+Each test run starts a throwaway Postgres in Docker, in memory and on a free port, and removes it when it ends; it never touches the server that holds your Archive. Set `ARCHIVE_TEST_DATABASE_URL` to use a server of your own (CI does):
 
 ```sh
-archive up
 bun run check   # typecheck (tsc --noEmit) + lint (biome check .) + tests (bun test tests)
 ```
 

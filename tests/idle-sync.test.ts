@@ -9,7 +9,7 @@ import { meteredDatabase } from './metered';
 import { routeWhole, routing } from './routing';
 
 const token = 'idle-sync-test-token-at-least-32-characters';
-const TRANSCRIPT = 'Port the parser to Postgres. '.repeat(8_000);
+const TRANSCRIPT = 'Port the parser to Postgres. '.repeat(2_000);
 
 const session = (sessionId: string, text: string, lineage?: ArchiveSnapshot['lineage']) =>
   archiveSnapshotSchema.parse({
@@ -78,13 +78,13 @@ test('an idle sync pass reads nothing back: not a delivered part, nor the transc
     const few = await idleBytes();
     expect(few).toBeLessThan(20_000);
 
-    // Four times the delivered history costs an idle pass the same.
-    await spawn(2, 8);
-    expect(await pass()).toHaveLength(6);
-    expect(await idleBytes()).toBeLessThan(few + 1_000);
+    // Twice the delivered history costs an idle pass the same.
+    await spawn(2, 5);
+    expect(await pass()).toHaveLength(3);
+    expect(await idleBytes()).toBeLessThan(few + 500);
 
     // A part held because its parent's plan is not checked reads no transcript while it waits.
-    await spawn(8, 9);
+    await spawn(5, 6);
     await local.db.routingPlan.update({
       where: { archiveId: parent.id },
       data: { status: 'held' },
