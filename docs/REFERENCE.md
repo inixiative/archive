@@ -1,6 +1,6 @@
 # @inixiative/archive Technical Reference
 
-CLI, HTTP API, storage, routing, and package export reference for `@inixiative/archive` (`v0.38.0`).
+CLI, HTTP API, storage, routing, and package export reference for `@inixiative/archive` (`v0.38.1`).
 
 For installation and quick start, see [README.md](../README.md).
 
@@ -101,7 +101,7 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 - `archive publish projects --organization-id ORG --integration-id UUID --resource-id UUID --project UUID ...`: Restricts publishing to one Kingdom library and specific linked shared project UUIDs (excludes personal hosting).
 - `archive cleanup [ORG] [off|leaked|all] [--all-organizations]`: Reads or sets destination deletion behavior (`off` by default). Passing `leaked` or `all` without an organization name requires `--all-organizations`.
 - `archive routes`: Previews every archive (including parts), its target organizations, and its destinations without sending anything.
-- `archive sync [--dry-run]`: Runs one publication and cleanup cycle on the server. With `--dry-run`, prints per-destination archive IDs that cleanup would delete without sending or deleting anything.
+- `archive sync [--dry-run]`: Runs one publication and cleanup cycle on the server, and lists what it sent, deleted, held or failed; what is already delivered is neither read nor listed. With `--dry-run`, prints per-destination archive IDs that cleanup would delete without sending or deleting anything.
 
 ### Settings, maintenance, and host agents
 

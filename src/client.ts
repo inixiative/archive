@@ -296,25 +296,16 @@ export async function syncArchives(
     Math.min(BACKOFF_BASE_MS * 2 ** (failures - 1), BACKOFF_MAX_MS);
   // A route that was removed never delivers: release the revisions its outbox rows hold.
   await store.releaseOutbox(routing.destinations.map(destinationIdentity));
+  // Only what is owed is read: a delivered part costs a pass nothing, however long the history.
   // With publishing off, nothing new goes out; only the leaked whole-session copies are deleted.
-  const archives =
+  const owed =
     routing.publish !== 'off' && !options.dryRun
-      ? await store.list({ exempt: 'include', parts: 'include' })
+      ? await store.undelivered(routing.destinations)
       : [];
-  for (const archive of archives) {
-    const destinations = sessionDestinations(routing, archive);
-    // Parts the sensitivity pass didn't check wait, rather than fail and back off.
-    if (destinations.length && !(await store.sensitivityChecked(archive.id))) {
-      for (const destination of destinations) {
-        seen.add(JSON.stringify([archive.id, destinationIdentity(destination)]));
-        results.push({
-          id: archive.id,
-          destination: destination.url,
-          status: 'held: not checked by the sensitivity pass',
-        });
-      }
-      continue;
-    }
+  for (const archive of owed) {
+    const due = new Set(archive.destinations.map((at) => routing.destinations[at]));
+    const destinations = sessionDestinations(routing, archive).filter((d) => due.has(d));
+    let checked: boolean | undefined;
     for (const destination of destinations) {
       const identity = destinationIdentity(destination);
       const key = JSON.stringify([archive.id, identity]);
@@ -336,15 +327,23 @@ export async function syncArchives(
         deferred(waiting.until);
         continue;
       }
+      // Asked only of a part that may go now: the answer can read its parent's transcript. One the
+      // sensitivity pass didn't check waits, rather than fails and backs off.
+      checked ??= await store.sensitivityChecked(archive.id);
+      if (!checked) {
+        results.push({
+          id: archive.id,
+          destination: destination.url,
+          status: 'held: not checked by the sensitivity pass',
+        });
+        continue;
+      }
       try {
         const result = await publishArchive(store, archive.id, destination, routing);
         backoff?.delete(key);
         backoff?.delete(down);
-        results.push({
-          id: archive.id,
-          destination: destination.url,
-          status: result.unchanged ? 'unchanged' : 'published',
-        });
+        if (!result.unchanged)
+          results.push({ id: archive.id, destination: destination.url, status: 'published' });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (outage(error)) {
@@ -370,13 +369,12 @@ export async function syncArchives(
   // receipt here is found too. Another Archive's copies are never touched. Deleting never widens,
   // so it runs with publishing off. A removed destination can't be reached until configured again.
   const sourceId = await store.sourceId();
-  const receipts = await store.deliveries();
   const pending = await store.pendingDeletes();
   for (const destination of routing.destinations) {
     // Cleanup off: nothing is deleted or listed there; pending deletes stay queued.
     if (cleanupFor(routing, destination.organizationId) === 'off') continue;
     const identity = destinationIdentity(destination);
-    const ours = receipts.filter((r) => r.destination === identity);
+    const ours = await store.receiptsToReview(destination, routing);
     const candidates = new Set([
       ...ours.map((r) => r.archiveId),
       ...pending.filter((p) => p.destination === identity).map((p) => p.archiveId),

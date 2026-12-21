@@ -186,9 +186,7 @@ test('one approved Kingdom project receives only its own reviewed parts, with th
     expect(await syncArchives(store, live)).toMatchObject([
       { id: selected.id, status: 'published' },
     ]);
-    expect(await syncArchives(store, live)).toMatchObject([
-      { id: selected.id, status: 'unchanged' },
-    ]);
+    expect(await syncArchives(store, live)).toEqual([]);
     expect(kingdom.executed).toHaveLength(1);
     expect((await remote.read(selected.id))?.snapshot).toMatchObject({
       projectId: shared,

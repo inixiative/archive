@@ -43,6 +43,7 @@ export type RoutingPreview = (Pick<
   organizations: string[];
   destinations: RoutedDestination[];
 })[];
+/** What a pass did, or still owes (`held`, `deferred`, `failed`). What is already delivered is not listed. */
 export type SyncResult = { id: string; destination: string; status: string };
 export type MaintenanceStatus = {
   databaseBytes: number;

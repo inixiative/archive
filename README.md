@@ -32,7 +32,7 @@ bun add --global @inixiative/archive
 archive up
 ```
 
-`archive up` initializes `~/.local/share/archive/server.token` (mode `0600`, 64 hex characters) if absent, then starts the bundled `compose.yaml` (Docker Compose project `archive`) using the published `ghcr.io/inixiative/archive` image tagged with the CLI's own version (`0.38.0`). HTTP binds to loopback `127.0.0.1:4700` and Postgres (`pgvector/pgvector:pg17`) binds to `127.0.0.1:6132`. Stop the local stack with `archive down`.
+`archive up` initializes `~/.local/share/archive/server.token` (mode `0600`, 64 hex characters) if absent, then starts the bundled `compose.yaml` (Docker Compose project `archive`) using the published `ghcr.io/inixiative/archive` image tagged with the CLI's own version (`0.38.1`). HTTP binds to loopback `127.0.0.1:4700` and Postgres (`pgvector/pgvector:pg17`) binds to `127.0.0.1:6132`. Stop the local stack with `archive down`.
 
 Only the server connects to Postgres. Data commands (`import`, `collect`, `repair`, `list`, `search`, `export`, `tag`, `tags`, `settings`, `maintenance`, `route`, `routes`, `sync`, `suggest`, and `pair` for the local `sourceId`) talk to it over HTTP at `--url` (default `http://127.0.0.1:4700`) with the bearer token from `--token-file` (default `~/.local/share/archive/server.token`) or `ARCHIVE_TOKEN`. Local configuration and lifecycle commands (`init`, `up`, `down`, `pull`, `update`, `preview`, `agents`, `organizations`, `connect`, `publish`, `cleanup`, `personal-spans`) act directly on host files or Docker Compose, and `search --remote` queries configured destinations directly.
 

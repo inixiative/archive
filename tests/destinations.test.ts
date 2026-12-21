@@ -263,7 +263,7 @@ test('a failed delivery backs off, doubling per failure, and clears once deliver
   const sync = async () =>
     (await syncArchives(store, routing(destinations), { backoff, now: () => clock })).find(
       (r) => r.id === id,
-    )!.status;
+    )?.status;
   try {
     expect(await sync()).toStartWith('failed');
     clock += 29_000;
@@ -277,7 +277,8 @@ test('a failed delivery backs off, doubling per failure, and clears once deliver
     accept = true;
     expect(await sync()).toBe('published');
     expect(backoff.size).toBe(0);
-    expect(await sync()).toBe('unchanged');
+    // Delivered, it is no longer read.
+    expect(await sync()).toBeUndefined();
   } finally {
     server.stop(true);
   }

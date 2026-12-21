@@ -190,9 +190,7 @@ test('three organizations stay isolated; projects no organization owns remain lo
     ]);
     for (const { projectId, instance } of instances)
       expect((await instance.store.list()).map((a) => a.projectId)).toEqual([projectId]);
-    expect(
-      (await syncArchives(local, routing(destinations))).every((r) => r.status === 'unchanged'),
-    ).toBe(true);
+    expect(await syncArchives(local, routing(destinations))).toEqual([]);
   } finally {
     delete process.env.ARCHIVE_ROUTING_TEST_TOKEN;
     for (const { instance } of instances) await instance.close();
@@ -466,14 +464,10 @@ test('parts publish to every organization their plan gives them; a re-plan delet
       );
     expect(await held(0)).toEqual(['mixed#part-one']);
     expect(await held(1)).toEqual(['mixed#part-one', 'ue-own#part-one']);
-    expect((await syncArchives(local, routed)).every((r) => r.status === 'unchanged')).toBe(true);
+    expect(await syncArchives(local, routed)).toEqual([]);
     // A re-plan moves the mixed part to inixiative only: UserEvidence's copy is deleted.
     await routeWhole(local, mixed.id, ['inixiative']);
-    expect(await statuses()).toEqual([
-      'deleted:userevidence',
-      'unchanged:inixiative',
-      'unchanged:userevidence',
-    ]);
+    expect(await statuses()).toEqual(['deleted:userevidence']);
     expect(await held(1)).toEqual(['ue-own#part-one']);
     // Routed there again, it is restored, not swallowed by the destination's tombstone.
     await routeWhole(local, mixed.id, ['inixiative', 'userevidence']);

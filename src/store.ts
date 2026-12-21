@@ -1003,22 +1003,77 @@ export class ArchiveStore {
     ]);
     return new Set([...rows, ...tombstones].map((r) => r.id));
   }
-  /** Every receipt: which destinations hold which archives, with what routing those rows now have. */
-  async deliveries() {
+  /**
+   * The parts sync still owes a destination, newest first: live, routed to its organization, and
+   * without a receipt there for their stored digest (or with a revision still queued). Postgres
+   * compares them with the receipts, so what was delivered is never read again. `destinations` are
+   * positions in the list passed in; `sessionDestinations` still decides which of them apply.
+   */
+  async undelivered(destinations: ArchiveDestination[]) {
+    const organizations = destinations.map((d) => d.organizationId);
+    const identities = destinations.map(destinationIdentity);
+    const rows = await this.db.$queryRaw<
+      {
+        id: string;
+        digest: string;
+        projectId: string | null;
+        partOf: string;
+        routedTo: string[];
+        source: string;
+        provider: string | null;
+        destinations: number[];
+      }[]
+    >`
+      SELECT a."id", a."digest", a."projectId", a."partOf", a."routedTo", a."source", a."provider",
+        array_agg((d."position" - 1)::int ORDER BY d."position") AS "destinations"
+      FROM unnest(${organizations}::text[], ${identities}::text[])
+        WITH ORDINALITY AS d("organizationId", "identity", "position")
+      JOIN "archives" a ON d."organizationId" = ANY(a."routedTo")
+      LEFT JOIN "receipts" r ON r."archiveId" = a."id" AND r."destination" = d."identity"
+      LEFT JOIN "outbox" o ON o."archiveId" = a."id" AND o."destination" = d."identity"
+      WHERE a."partOf" IS NOT NULL AND a."supersededBy" IS NULL
+        AND (r."digest" IS DISTINCT FROM a."storedDigest" OR o."archiveId" IS NOT NULL)
+      GROUP BY a."id"
+      ORDER BY a."seq" DESC`;
+    return rows.map(({ provider, ...row }) => ({
+      ...row,
+      runtime: provider ? { provider } : null,
+    }));
+  }
+  /**
+   * The receipts at a destination that cleanup must look at: every one but those of live parts
+   * routed to its organization, which it keeps whatever else they hold. `sessionOrganizations`
+   * decides on the few distinct ways parts are routed, and Postgres leaves those parts out.
+   */
+  async receiptsToReview(destination: ArchiveDestination, routing: Routing) {
+    const live = { partOf: { not: null }, supersededBy: null };
+    const routes = await this.db.archive.groupBy({
+      by: ['source', 'provider', 'routedTo'],
+      where: live,
+    });
+    const kept = routes.filter(({ source, provider, routedTo }) =>
+      sessionOrganizations(routing, {
+        partOf: 'a part',
+        source,
+        runtime: provider ? { provider } : null,
+        routedTo,
+      }).includes(destination.organizationId),
+    );
     return this.db.receipt.findMany({
-      select: {
-        archiveId: true,
-        destination: true,
-        digest: true,
-        archive: {
-          select: {
-            partOf: true,
-            routedTo: true,
-            supersededBy: true,
-            routingPlan: { select: { plan: true } },
+      where: {
+        destination: destinationIdentity(destination),
+        NOT: {
+          archive: {
+            ...live,
+            OR: kept.map(({ source, provider, routedTo }) => ({
+              source,
+              provider,
+              routedTo: { equals: routedTo },
+            })),
           },
         },
       },
+      select: { archiveId: true, digest: true },
     });
   }
   /** Deletes a session and leaves its tombstone (`head`), so it is not imported again unchanged. */
@@ -2605,6 +2660,23 @@ export class ArchiveStore {
       data: { due: 'related' },
     });
   }
+  /** A session's valid plan, checked by the current sensitivity pass and not tagged personal. */
+  private async checkedPlan(id: string) {
+    const row = await this.db.archive.findUnique({
+      where: { id },
+      select: {
+        summary: true,
+        tagEdits: { where: { tag: personalTag, added: true }, select: { tag: true } },
+        routingPlan: { select: { plan: true, by: true, status: true } },
+      },
+    });
+    const source = row?.routingPlan;
+    if (!source?.plan || source.status !== 'valid' || row?.tagEdits.length) return undefined;
+    const plan = storedPlanSchema.parse(source.plan);
+    return plan.checked === sensitivityKey(source.by)
+      ? { summary: row!.summary as Summary, plan }
+      : undefined;
+  }
   /**
    * Whether a part may publish as far as the sensitivity pass goes: its session's plan records
    * that the pass checked every window, under the pass's current charter and the plan's model.
@@ -2620,46 +2692,26 @@ export class ArchiveStore {
       (destination && !row.routedTo.includes(destination))
     )
       return false;
-    const session = await this.db.archive.findUnique({
-      where: { id: row.partOf },
-      select: {
-        summary: true,
-        tagEdits: { where: { tag: personalTag, added: true }, select: { tag: true } },
-        routingPlan: { select: { plan: true, by: true, status: true } },
-      },
-    });
-    const source = session?.routingPlan;
-    if (
-      !session ||
-      !source?.plan ||
-      source.status !== 'valid' ||
-      session.tagEdits.length ||
-      storedPlanSchema.parse(source.plan).checked !== sensitivityKey(source.by)
-    )
-      return false;
+    let session = await this.checkedPlan(row.partOf);
+    if (!session) return false;
     // A parent decision takes effect before the scheduler has re-planned its children.
     const seen = new Set([row.partOf]);
-    let summary = session.summary as Summary;
-    while (summary.lineage) {
-      if (summary.lineage.kind === 'part') return false;
-      const id = this.relatedId(summary, summary.lineage.parentSessionId);
+    while (session.summary.lineage) {
+      const lineage: ArchiveSnapshot['lineage'] = session.summary.lineage;
+      if (lineage.kind === 'part') return false;
+      const id = this.relatedId(session.summary, lineage.parentSessionId);
       if (seen.has(id)) return false;
       seen.add(id);
-      const parent = await this.plannedSession(id);
-      if (
-        !parent?.plan ||
-        parent.row.routingPlan?.status !== 'valid' ||
-        parent.plan.checked !== sensitivityKey(parent.row.routingPlan.by) ||
-        parent.row.tagEdits.some((e) => e.added && e.tag === personalTag)
-      )
-        return false;
-      const entries = parent.snapshot.entries;
-      const spawn = bySpawn(entries, summary.lineage);
+      // The plan first: only a parent that passes has its transcript read, to find the spawn.
+      const parent = await this.checkedPlan(id);
+      if (!parent) return false;
+      const entries = (await this.plannedSession(id))?.snapshot.entries;
+      const spawn = entries && bySpawn(entries, lineage);
       if (!spawn) return false;
       const reach = planReach(parent.plan, entries, spawn);
       if (destination ? !reach.has(destination) : !row.routedTo.some((o) => reach.has(o)))
         return false;
-      summary = parent.row.summary as Summary;
+      session = parent;
     }
     return true;
   }
