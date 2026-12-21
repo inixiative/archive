@@ -24,7 +24,11 @@
   "files": [
     "src",
     "prisma",
-    "compose.yaml"
+    "compose.yaml",
+    "README.md",
+    "docs/REFERENCE.md",
+    "docs/PROVENANCE.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "bun test tests",
