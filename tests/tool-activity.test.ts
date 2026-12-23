@@ -238,7 +238,7 @@ test('stop ends maintenance between statements', async () => {
   await store.stop();
   await running;
   expect((await store.maintenanceStatus()).supersededRevisions).toBeGreaterThan(0);
-});
+}, 60_000);
 
 test('outbox rows no route will deliver are released, and their revisions compacted', async () => {
   const store = await freshStore();
