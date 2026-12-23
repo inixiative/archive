@@ -43,8 +43,8 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
-    "@inixiative/agent-session": "^0.31.0",
-    "@inixiative/signet": "^0.38.0",
+    "@inixiative/agent-session": "^0.31.1",
+    "@inixiative/signet": "^0.38.1",
     "@prisma/client": "^6.6.0",
     "js-tiktoken": "1.0.21",
     "prisma": "^6.6.0",
@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.2",
-    "@inixiative/config": "^0.5.305",
+    "@inixiative/config": "^0.5.306",
     "@types/bun": "1.4.4",
     "lefthook": "2.1.9",
     "typescript": "6.0.3"
