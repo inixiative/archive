@@ -1,6 +1,6 @@
 # @inixiative/archive Technical Reference
 
-CLI, HTTP API, storage, routing, and package export reference for `@inixiative/archive` (`v0.38.1`).
+CLI, HTTP API, storage, routing, and package export reference for `@inixiative/archive` (`v0.38.2`).
 
 For installation and quick start, see [README.md](../README.md).
 
