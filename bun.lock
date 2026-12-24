@@ -6,7 +6,7 @@
       "name": "@inixiative/archive",
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
-        "@inixiative/agent-session": "^0.31.3",
+        "@inixiative/agent-session": "^0.31.4",
         "@inixiative/signet": "^0.38.2",
         "@prisma/client": "^6.6.0",
         "js-tiktoken": "1.0.21",
@@ -97,7 +97,7 @@
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
-    "@inixiative/agent-session": ["@inixiative/agent-session@0.31.3", "", { "dependencies": { "@inixiative/json-rules": "^4.15.5", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.4", "zod": "4.6.7" } }, "sha512-zp0e7PQaeAKBOJCS1WKg2pSKSbmYnYofYZpe/mX5HAu+0QuSu/dPT0N/8Od2eLlJQ8423EAd3ZBt/kcomdaMzA=="],
+    "@inixiative/agent-session": ["@inixiative/agent-session@0.31.4", "", { "dependencies": { "@inixiative/json-rules": "^4.15.6", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.5", "zod": "4.6.7" } }, "sha512-dDPbNuFodBwAp27xmSFAWvdwe3RSe/HJdIVET2aqWlo/MyYAM0ruOb438nSbQMaMoBFRk09+kwYLVe9fJ6XAdw=="],
 
     "@inixiative/config": ["@inixiative/config@0.5.318", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-tYUbosRcCv21WKoXMguljuP5uJYFVM1HxzO2dNHSTb7NoOCreNO4OweHeRQiq1Myl610ArCcfeR2NhxRL0WnJQ=="],
 
@@ -105,13 +105,13 @@
 
     "@inixiative/globals": ["@inixiative/globals@0.1.0", "", {}, "sha512-gTqS/6Wqw2hYDxtQ2aTZboaM0/g6OcnUxpMnyU7nnjTsZqgWxIx7moVNYmHyYdq0GrpP7APgR0ErmQAG0bJsdg=="],
 
-    "@inixiative/json-rules": ["@inixiative/json-rules@4.15.5", "", { "dependencies": { "@date-fns/tz": "^1.4.1", "@inixiative/field-map": "^0.3.0", "date-fns": "^4.4.0", "fastest-levenshtein": "^1.0.16", "re2js": "^2.11.0" }, "peerDependencies": { "@inixiative/globals": "^0.1.0", "@prisma/client": ">=6.0.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@prisma/client", "typescript"] }, "sha512-SJIxA2VLtAj5lVPt4zEo/g9iu+bGyzi6qErFsqn+zHpk3CJTq8+LEWUpBbt0VE2DjkJnJqkeEt/4CDpjyzS29g=="],
+    "@inixiative/json-rules": ["@inixiative/json-rules@4.15.6", "", { "dependencies": { "@date-fns/tz": "^1.4.1", "@inixiative/field-map": "^0.3.0", "date-fns": "^4.4.0", "fastest-levenshtein": "^1.0.16", "re2js": "^2.11.0" }, "peerDependencies": { "@inixiative/globals": "^0.1.0", "@prisma/client": ">=6.0.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@prisma/client", "typescript"] }, "sha512-8IhHSS3Ko4/stHB0ri6nwZDLIrjlYtLKRfnpCEAyJ2rI5fR5rRZQqYCa4BWIJ/aXbwdoq9vt9ofMJhRpxh2Slg=="],
 
     "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
 
     "@inixiative/signet": ["@inixiative/signet@0.38.2", "", { "dependencies": { "@inixiative/field-map": "^0.3.0", "jose": "^6.3.1" }, "peerDependencies": { "@inixiative/json-rules": "^4.15.3", "zod": "^4.3.6" } }, "sha512-kQGFPwDNF8eeJnW6tRu2lNTO7K5g5OgQBiy81ZZvYrmSFP1b8ZXSsGAlG+wrYT4nE40MYHvp8r2cHI407ihLfg=="],
 
-    "@muse-code/sdk": ["@muse-code/sdk@1.5.4", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-WtW8vO/L98Mp8SWlv6yos+wzMr8aUVlNpztPQ2dpe3GCBDiK3WWNCDGMSZGoT+y8w+fAS11gwyekpfKUxF6kuw=="],
+    "@muse-code/sdk": ["@muse-code/sdk@1.5.5", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-NLi5Cf3sI//yxVWNaxdulez5yGKJLEq0IN0rvJd8JPKZMuGMGK4i8SQg2V3/4j4UD4QODOcPbnJtuoK1CUdhGw=="],
 
     "@prisma/client": ["@prisma/client@6.19.3", "", { "peerDependencies": { "prisma": "*", "typescript": ">=5.1.0" }, "optionalPeers": ["prisma", "typescript"] }, "sha512-mKq3jQFhjvko5LTJFHGilsuQs+W+T3Gm451NzuTDGQxwCzwXHYnIu2zGkRoW+Exq3Rob7yp2MfzSrdIiZVhrBg=="],
 
