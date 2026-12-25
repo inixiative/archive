@@ -8,7 +8,7 @@ The initial deployment must capture the work that contains real decisions and hu
 
 ## Goal
 
-Identify the relevant Claude Code, Codex, and hosted-session workflows used at UserEvidence, and establish what experience Archive can obtain from each.
+Identify the relevant Claude Code, Codex, and hosted-session workflows used by the team in the initial deployment, and establish what experience Archive can obtain from each.
 
 ## Desired outcomes
 

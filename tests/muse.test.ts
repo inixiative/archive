@@ -362,10 +362,10 @@ test('a collected Muse session is personal: planned without a model call, publis
   const store = await freshStore();
   await store.updateSettings({ captureToolCallsAndResults: false });
   await store.setProjectMap({
-    projects: [{ projectId: 'zealot', roots: ['/z'], repositories: ['userevidence/zealot'] }],
+    projects: [{ projectId: 'warehouse', roots: ['/z'], repositories: ['westwind/warehouse'] }],
   });
   const routing: Routing = {
-    organizations: [{ id: 'userevidence', projects: ['zealot'] }],
+    organizations: [{ id: 'westwind', projects: ['warehouse'] }],
     destinations: [],
     publish: 'off',
     cleanup: 'leaked',
@@ -392,7 +392,7 @@ test('a collected Muse session is personal: planned without a model call, publis
       directory: dir,
       source: 'muse',
       projectRoots: ['/z'],
-      projectId: 'zealot',
+      projectId: 'warehouse',
     });
     const [captured] = (await store.list({ exempt: 'include' })).filter(
       (a) => a.sessionId === ROOT,
@@ -427,7 +427,7 @@ test('a collected Muse session is personal: planned without a model call, publis
       sessionOrganizations(routing, {
         source: 'muse',
         partOf: captured!.id,
-        routedTo: ['userevidence'],
+        routedTo: ['westwind'],
       }),
     ).toEqual([]);
     expect(asked).toHaveLength(0);

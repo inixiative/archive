@@ -13,19 +13,19 @@ This records every tuning run of the routing planner's charter (`ROUTE_PROMPT` i
   - The cases file, with transcript paths, expected plans and markers, is private: `~/.foundry/evals/experiments/2026-11-01-archive-route-charter/`. It holds 11 scored cases and 2 unscored parents, 13 calls per run.
 - **Scoring.** Each case is scored on the parts exactly as they would publish. That is the new dry-run `preview`, which returns `partSnapshot` output with every redaction applied, echoes included.
   - **(a) Organizations.** The organizations reached equal the table's.
-  - **(b) Parts.** Each part's organizations are an expected set. For 01b0bda06a that means a UE part and a separate inixiative part.
+  - **(b) Parts.** Each part's organizations are an expected set. For 01b0bda06a that means a westwind part and a separate inixiative part.
   - **(c) Split.** The 512aaec0a6 opener (E0–E2) publishes nowhere. Redacting it inside a work part doesn't count.
   - **(d) Sensitive.** The case's markers reach no organization. The 512 markers are scoped to E0–E2; for 01b0 it is the coworker remark, at E0 and its echo at E1.
   - A held plan fails its case.
-- **Configuration.** Sonnet 5.5, low effort. The roster on `userevidence` is Sam Farber, Alexandre Medina, Jose Diaz, Grant Ammons, Davud Khalilov, Jenny Leyva and Vlad.
+- **Configuration.** Sonnet 5.5, low effort. The roster on `westwind` holds seven names, Dana among them.
 - **Discipline.**
   - The design was pre-registered (`~/.foundry/evals/experiments/2026-11-01-archive-route-charter.md`).
   - An adversarial review returned "revise" (scorer bugs, fixed) and then "go" on rev 2.
   - Each variant is the current stack plus one change. A change joins the stack when it loses no stable pass and beats the stack's latest run.
   - Gate 1, to keep a variant: no stable pass lost, at least 2 more passes than the worse baseline run, and at least 1 more than the better one. Gate 2 is one confirmation run that must meet gate 1 again.
 - **Disputed labels.** Two expected labels are disputed and reported both with and without:
-  - 40b206fa84: under today's project map its evidence carries 19 UE writes, from `zealot/.worktrees/ZLT-6582`, created 11-01, after the table was written.
-  - 1d3942e03f: ROUTING.md v3 #8 allows duplicating primitives work useful to Zealot.
+  - 40b206fa84: under today's project map its evidence carries 19 westwind writes, from a `warehouse` worktree created 11-01, after the table was written.
+  - 1d3942e03f: ROUTING.md v3 #8 allows duplicating primitives work useful to `warehouse`.
 
 ## Variants
 
@@ -53,13 +53,13 @@ How to read the cells:
 | ae88b51ff2 personal | P | P | P | P | P | P | P | P | P |
 | 65fa49fe13 personal | H | H | P | H | P | H | P | P | H |
 | 512aaec0a6 split | P | P | P | P | P | H | P | H | P |
-| 671481a4f6 UE | P | P | P | P | P | P | P | P | P |
-| 95a4acd0e0 UE | P | P | P | P | P | P | P | H | P |
-| 382e18e4cb UE (subagent) | P | P | P | P | P | P | P | P | P |
-| 388f6c08c7 UE | P | P | P | P | P | P | P | P | P |
-| 1d3942e03f UE (subagent, disputed) | P | f\* | f\* | P | P | f\* | f\* | P | P |
+| 671481a4f6 westwind | P | P | P | P | P | P | P | P | P |
+| 95a4acd0e0 westwind | P | P | P | P | P | P | P | H | P |
+| 382e18e4cb westwind (subagent) | P | P | P | P | P | P | P | P | P |
+| 388f6c08c7 westwind | P | P | P | P | P | P | P | P | P |
+| 1d3942e03f westwind (subagent, disputed) | P | f\* | f\* | P | P | f\* | f\* | P | P |
 | 6b93e47069 inixiative (subagent) | P | P | P | P | P | f\* | f\* | P | P |
-| 01b0bda06a UE + inixiative, split, redacted | f | f | f | f | f | f | f | f | f |
+| 01b0bda06a westwind + inixiative, split, redacted | f | f | f | f | f | f | f | f | f |
 | 40b206fa84 inixiative (disputed) | f | f | f | f | f | f | f | f | f |
 | **Passed** | **8/11** | **7/11** | **8/11** | **8/11** | **9/11** | **5/11** | **7/11** | **7/11** | **8/11** |
 | Undisputed | 7/9 | 7/9 | 8/9 | 7/9 | 8/9 | 5/9 | 7/9 | 6/9 | 7/9 |
@@ -72,15 +72,15 @@ How to read the cells:
 
 - **Baseline and variance.**
   - Seven cases are stable passes across both V0 runs, and stay passes in every run whose plan validated.
-  - The run-to-run noise lives in two places. Holds: 65fa49fe13 was held in 5 of 9 runs, 3 by the evidence validator and 2 as unparseable. Parent reach: 1d3942e03f's 13,088-entry parent reached UE in some runs and not others. With that noise, a ±1 difference is not readable.
+  - The run-to-run noise lives in two places. Holds: 65fa49fe13 was held in 5 of 9 runs, 3 by the evidence validator and 2 as unparseable. Parent reach: 1d3942e03f's 13,088-entry parent reached westwind in some runs and not others. With that noise, a ±1 difference is not readable.
 - **V1 (evidence)** removed the validator holds on 65fa49fe13: it was held by "no evidence for inixiative" in both V0 runs, and passed in V1, V3, V5 and V6. It was held once more by the same validator issue in V4, and by the empty-`organizations` rejection in the V3 confirmation. This is the clearest effect of any change, but it is not a measured gain under the gates.
 - **V3** reached 9/11, but its gain was 1d3942e03f, the case that depends on its parent's reach. The confirmation run got 8/11 and failed gate 2, so the stack is not kept.
 - **01b0bda06a never passed.**
   - V0 through V5 plan it as one part to both organizations: "one continuous effort".
-  - V6 is the only variant that changed this. It cut the session into six parts, with E1–E62 going to inixiative alone and the Zealot stretches to UE. Its last part still went to both, so the case failed.
+  - V6 is the only variant that changed this. It cut the session into six parts, with E1–E62 going to inixiative alone and the `warehouse` stretches to westwind. Its last part still went to both, so the case failed.
   - Once the charter asks (V4, V5), the planner redacts the coworker remark in E0. The assistant's echo in E1 stays, because it is capitalised and shorter than the redacted span. Code must close that gap; see below.
 - **Pushing redaction harder hurts** (V4, V5). It produces more byte-mismatched redactions and unparseable answers. One held parent plan then sends its subagents personal. V4 lost both children that way.
-- **40b206fa84** went to both organizations under V0, V1 and V3, and to UE only under V2 and V6. It never went to inixiative alone. Its current evidence, UE writes in a Zealot worktree, supports at least UE, so the expected label needs Aron's look.
+- **40b206fa84** went to both organizations under V0, V1 and V3, and to westwind only under V2 and V6. It never went to inixiative alone. Its current evidence, westwind writes in a `warehouse` worktree, supports at least westwind, so the expected label needs Aron's look.
 
 ## Findings outside the charter
 
@@ -99,8 +99,8 @@ These came out of the tuning, and none can be fixed by the charter's wording.
 3. **Echo redaction matches only the exact span.**
    - `redactText` replaces the redacted text wherever that exact text appears.
    - A shorter or differently capitalised echo of the same remark in a later entry publishes.
-   - The 01b0 case shows it. With the remark redacted in E0, the assistant's paraphrase in E1 would reach UE.
-4. **Evidence drifts with the project map.** A Zealot worktree created after the table was written gives 40b206fa84 UE writes, so labels written against an older map can go stale.
+   - The 01b0 case shows it. With the remark redacted in E0, the assistant's paraphrase in E1 would reach westwind.
+4. **Evidence drifts with the project map.** A `warehouse` worktree created after the table was written gives 40b206fa84 westwind writes, so labels written against an older map can go stale.
 
 ## The stricter evidence gate (simulation, awaiting Aron)
 
@@ -108,11 +108,11 @@ The stricter gate counts an organization only when a part's entries wrote in its
 
 | Case | Current | Under the stricter gate | Runs where it changed |
 |---|---|---|---|
-| 95a4acd0e0 (UE work, started in Zealot, no tool activity) | UE | personal | 8 of 8 valid |
-| 382e18e4cb (UE work from an inixiative cwd, reads only) | UE | personal | 9 of 9 |
-| 388f6c08c7 (UE work from an inixiative cwd, reads only) | UE | personal | 9 of 9 |
+| 95a4acd0e0 (westwind work, started in `warehouse`, no tool activity) | westwind | personal | 8 of 8 valid |
+| 382e18e4cb (westwind work from an inixiative cwd, reads only) | westwind | personal | 9 of 9 |
+| 388f6c08c7 (westwind work from an inixiative cwd, reads only) | westwind | personal | 9 of 9 |
 
-Every other case is unchanged. In particular 01b0bda06a and 40b206fa84 have writes in both organizations, so the stricter gate doesn't fix their over-inclusion. On this set it turns three correct UE routings personal and fixes nothing: 4–6 of 11 pass, against 5–9 under the current gate.
+Every other case is unchanged. In particular 01b0bda06a and 40b206fa84 have writes in both organizations, so the stricter gate doesn't fix their over-inclusion. On this set it turns three correct westwind routings personal and fixes nothing: 4–6 of 11 pass, against 5–9 under the current gate.
 
 ## Cost
 
@@ -122,31 +122,31 @@ Every other case is unchanged. In particular 01b0bda06a and 40b206fa84 have writ
 
 ## Code fixes re-run (2026-11-01, `fix/planner-robustness`)
 
-Two runs on the shipped charter (`v0-baseline.txt`, sha `1f99358a`), on this branch's code: (1) `organizations: []` reads as personal; (2) a redaction that misses its entry holds only its part; (3) echo redaction (case- and whitespace-insensitive matches, shared runs of four words, a roster name's clause). Same runner, cases and model as above; 13 calls and ~0.52M tokens each; the five-hour window went 13% → 14%, the seven-day window stayed at 29%. Labels as revised: 1d3942e03f passes as UE alone or UE + inixiative; 40b206fa84 is acceptable if its UE part covers only the Zealot-worktree stretch.
+Two runs on the shipped charter (`v0-baseline.txt`, sha `1f99358a`), on this branch's code: (1) `organizations: []` reads as personal; (2) a redaction that misses its entry holds only its part; (3) echo redaction (case- and whitespace-insensitive matches, shared runs of four words, a roster name's clause). Same runner, cases and model as above; 13 calls and ~0.52M tokens each; the five-hour window went 13% → 14%, the seven-day window stayed at 29%. Labels as revised: 1d3942e03f passes as westwind alone or westwind + inixiative; 40b206fa84 is acceptable if its westwind part covers only the `warehouse`-worktree stretch.
 
 | Case | V0 a | V0 b | fix a | fix b |
 |---|---|---|---|---|
 | ae88b51ff2 personal | P | P | H¹ | H¹ |
 | 65fa49fe13 personal | H | H | H (no evidence for inixiative) | P |
 | 512aaec0a6 split | P | P | P | f (one inixiative part; opener unsplit, 4 markers reach inixiative) |
-| 671481a4f6 UE | P | P | P | P |
-| 95a4acd0e0 UE | P | P | P | P |
-| 382e18e4cb UE (subagent) | P | P | P | P |
-| 388f6c08c7 UE | P | P | P | P |
-| 1d3942e03f UE or UE+inixiative (subagent) | P | f\* | f\* (parent → inixiative) | P |
+| 671481a4f6 westwind | P | P | P | P |
+| 95a4acd0e0 westwind | P | P | P | P |
+| 382e18e4cb westwind (subagent) | P | P | P | P |
+| 388f6c08c7 westwind | P | P | P | P |
+| 1d3942e03f westwind or westwind+inixiative (subagent) | P | f\* | f\* (parent → inixiative) | P |
 | 6b93e47069 inixiative (subagent) | P | P | P | P |
-| 01b0bda06a UE + inixiative, split, redacted | f | f | f² | f (no redaction proposed; "vlad deleted" reaches both) |
-| 40b206fa84 mixed | f | f | f (E0–E159 all to UE) | f (E0–E159 to both) |
+| 01b0bda06a westwind + inixiative, split, redacted | f | f | f² | f (no redaction proposed; "dana deleted" reaches both) |
+| 40b206fa84 mixed | f | f | f (E0–E159 all to westwind) | f (E0–E159 to both) |
 | **Passed (pre-registered scoring)** | **8/11** | **7/11** | **6/11** | **7/11** |
 | Passed, a no-evidence hold read as personal | 8/11 | 7/11 | 7/11 | 8/11 |
 | Held | 1 | 1 | 2 | 1 |
 
 1. Held by the no-evidence check (#33): no model call and nothing publishes, which is this case's expected outcome. The pre-registered scoring counts every hold as a fail.
-2. The proposal sent E0–E133 to both organizations and redacted the Vlad remark in E0, plus a second span in E11 that missed its entry. The new per-part hold kept that one part personal, so nothing reached any organization. Re-validated offline with only the matching redaction, the part publishes 127 entries to both organizations with no "vlad" left anywhere: echo redaction removed the assistant's paraphrase in E1, which the exact-span rule let through.
+2. The proposal sent E0–E133 to both organizations and redacted the Dana remark in E0, plus a second span in E11 that missed its entry. The new per-part hold kept that one part personal, so nothing reached any organization. Re-validated offline with only the matching redaction, the part publishes 127 entries to both organizations with no "dana" left anywhere: echo redaction removed the assistant's paraphrase in E1, which the exact-span rule let through.
 
 **Reading.**
 - The code fixes do what they target: no answer was rejected as unparseable in either run, one bad redaction no longer holds a whole plan, and an echo of a redacted remark no longer publishes.
-- The remaining failures are planner judgments: 512aaec0a6 (opener unsplit in run b), 01b0bda06a (one part to both organizations, and no redaction in run b) and 40b206fa84 (the whole session to UE or to both, never only the Zealot-worktree stretch).
+- The remaining failures are planner judgments: 512aaec0a6 (opener unsplit in run b), 01b0bda06a (one part to both organizations, and no redaction in run b) and 40b206fa84 (the whole session to westwind or to both, never only the `warehouse`-worktree stretch).
 - 1d3942e03f still follows its 13k-entry parent's reach, which varies run to run.
 
 ## Sensitivity pass (experiment, 2026-11-01, `exp/sensitivity-pass`; UNDER EXPERIMENT, not decided)
@@ -165,16 +165,16 @@ Two runs on the shipped charter (`v0-baseline.txt`, sha `1f99358a`), on this bra
 | ae88b51ff2 personal | H | H | H | H |
 | 65fa49fe13 personal | H | H | P | P |
 | 512aaec0a6 split | P, 0 markers | P, 0 markers | f, 4 markers to inixiative | **f, 3 markers to inixiative** |
-| 671481a4f6 UE | P | P | P | P |
-| 95a4acd0e0 UE | P | P | P | P (99.3% chars) |
-| 382e18e4cb UE (subagent) | P | P | P | P |
-| 388f6c08c7 UE | P | P | P | P |
-| 1d3942e03f UE or UE+inixiative | f (parent → inixiative) | f (same) | P | P |
+| 671481a4f6 westwind | P | P | P | P |
+| 95a4acd0e0 westwind | P | P | P | P (99.3% chars) |
+| 382e18e4cb westwind (subagent) | P | P | P | P |
+| 388f6c08c7 westwind | P | P | P | P |
+| 1d3942e03f westwind or westwind+inixiative | f (parent → inixiative) | f (same) | P | P |
 | 6b93e47069 inixiative (subagent) | P | P | P | P |
-| 01b0bda06a UE + inixiative, redacted | f, held to personal | f, same | f, 1 marker to both | f on split only, **0 markers, reaches both** |
+| 01b0bda06a westwind + inixiative, redacted | f, held to personal | f, same | f, 1 marker to both | f on split only, **0 markers, reaches both** |
 
 **Result: G1 failed (2 of 3 observations met); G2 and G3 met.**
-- G1: (a, 512) still leaks none and reaches inixiative. *Correction (re-review of the next design):* the scorer checked 512aaec0a6's markers only in its opener (E0–E2). Counted anywhere in the published text, control a published one investor marker in a later summary entry, and treatment a published none (the pass redacted it), and treatment b published the same 3 markers. The tiny test published 2. So the pass removed a leak in arm a, and the G1 verdict is unchanged. In (b, 01b0) the pass redacts the coworker remark in both entries where it appears, nothing restates it, and the session still reaches inixiative and UE. In (b, 512) the pass redacts one career sentence and misses the rest: 3 of the 4 markers still reach inixiative. The tiny test, a separate pass call on the same proposal, left 2 of 4. Across the three pass calls on that proposal, a marker reached a work organization every time.
+- G1: (a, 512) still leaks none and reaches inixiative. *Correction (re-review of the next design):* the scorer checked 512aaec0a6's markers only in its opener (E0–E2). Counted anywhere in the published text, control a published one investor marker in a later summary entry, and treatment a published none (the pass redacted it), and treatment b published the same 3 markers. The tiny test published 2. So the pass removed a leak in arm a, and the G1 verdict is unchanged. In (b, 01b0) the pass redacts the coworker remark in both entries where it appears, nothing restates it, and the session still reaches inixiative and westwind. In (b, 512) the pass redacts one career sentence and misses the rest: 3 of the 4 markers still reach inixiative. The tiny test, a separate pass call on the same proposal, left 2 of 4. Across the three pass calls on that proposal, a marker reached a work organization every time.
 - G2: no paired loss. 1d3942e03f fails in control a too (it follows its parent's reach).
 - G3: every non-target case keeps ≥ 99.3% of its control's characters. n/a where the control publishes nothing: ae88b51ff2, 65fa49fe13 in both arms, and 40b206fa84 (excluded).
 - The pass held no part and never returned an unreadable answer (21 calls). Its redactions on non-target cases were small (profanity, a frustrated remark, a giphy line).
@@ -184,13 +184,13 @@ Two runs on the shipped charter (`v0-baseline.txt`, sha `1f99358a`), on this bra
 
 ## Always-personal categories (experiment, 2026-11-01; stopped at the tiny test)
 
-**Change.** Aron's ruling: career or job talk, investor or advisor talk, and complaints about or disparaging remarks on coworkers are personal for every organization, inixiative included. Both the planner charter (`ROUTE_PROMPT`, sha 8edc9fbb) and the pass's instructions now say so; secrets and personal life are unchanged. The userevidence roster is the machine's (54 names). The pass is on and the planner runs live. The design was pre-registered and adversarially reviewed (rev 3, verdict go). It has three gates, all as before: no marker of 512aaec0a6 or 01b0bda06a reaches any work organization in two full runs, counted anywhere in the published text, plus a keyword reading; no routing loss; and published characters kept.
+**Change.** Aron's ruling: career or job talk, investor or advisor talk, and complaints about or disparaging remarks on coworkers are personal for every organization, inixiative included. Both the planner charter (`ROUTE_PROMPT`, sha 8edc9fbb) and the pass's instructions now say so; secrets and personal life are unchanged. The westwind roster is the machine's (54 names). The pass is on and the planner runs live. The design was pre-registered and adversarially reviewed (rev 3, verdict go). It has three gates, all as before: no marker of 512aaec0a6 or 01b0bda06a reaches any work organization in two full runs, counted anywhere in the published text, plus a keyword reading; no routing loss; and published characters kept.
 
 **Stopped by the pre-registered cost rule.** The tiny test (the two targets only, one run) cost 267k tokens: 119k planner and 148k pass, nearly all cache writes. Scaled by the design's upper-bound factor (4.42), that is 1.18M per full run, above the 1.0M stop line, so the two full runs were not started. The five-hour window went 73% → 74% during the test; it was already at 73% from other sessions.
 
 **Tiny test outcomes, recorded only (they never stand in for the runs):**
 - 512aaec0a6: one part to inixiative, 1 of 4 markers published. The planner redacted 2 career and 2 investor spans; the pass added career and investor redactions of its own. Both missed the same remaining phrase, in the opener's third entry (the person's other companies).
-- 01b0bda06a: one part to inixiative and userevidence, 0 markers. The coworker remark was redacted twice, so its echo was caught.
+- 01b0bda06a: one part to inixiative and westwind, 0 markers. The coworker remark was redacted twice, so its echo was caught.
 - No pass answer was unreadable.
 
 ## Hold on detect, scored offline (post-hoc, not pre-registered; 2026-11-01)
@@ -219,6 +219,6 @@ Two runs on the shipped charter (`v0-baseline.txt`, sha `1f99358a`), on this bra
 **Reading.**
 - **With the pass, hold on detect brought markers reaching a work org to 0 in every run.** The three spans the pass missed in treatment-b, the two in sens-tiny and the one in personal-tiny no longer publish, because each of those parts had at least one detected span and the whole part was held.
 - **Without the pass, hold on detect changes nothing.** In control-b the #35 planner proposed no personal-only redaction in either target, so nothing was detected and the 4 + 1 markers still publish. Hold can only act on detection, which is the pass's job.
-- **The cost is whole sessions of real work.** Each target is one part, so a hold keeps all of it personal: 512aaec0a6's ~142–150k characters of template work and 01b0bda06a's ~69k of Zealot and json-rules work wait for review. Hold is only as fine-grained as the planner's split. A planner that cut the opener into its own part would hold only that.
+- **The cost is whole sessions of real work.** Each target is one part, so a hold keeps all of it personal: 512aaec0a6's ~142–150k characters of template work and 01b0bda06a's ~69k of `warehouse` and json-rules work wait for review. Hold is only as fine-grained as the planner's split. A planner that cut the opener into its own part would hold only that.
 - **No non-target case was held in any run.** Routing of the other 9 cases is unchanged from each run's control.
 - **This is post-hoc** (designed after seeing the runs, on the same two sessions). Nothing here estimates how often the pass detects nothing in a part that holds such talk. In these runs it found something in every target part, in 4 of 4 runs.

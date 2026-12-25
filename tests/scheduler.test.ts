@@ -175,14 +175,14 @@ test('a backfill dry run plans every session, subagents against their parent’s
   const routed: Routing = {
     organizations: [
       { id: 'inixiative', projects: ['template'] },
-      { id: 'userevidence', projects: ['zealot'] },
+      { id: 'westwind', projects: ['warehouse'] },
     ],
     destinations: [
       {
         kind: 'archive',
-        organizationId: 'userevidence',
-        url: 'https://ue.example/',
-        tokenEnv: 'UE_TOKEN',
+        organizationId: 'westwind',
+        url: 'https://westwind.example/',
+        tokenEnv: 'WESTWIND_TOKEN',
       },
     ],
     publish: 'off',
@@ -193,7 +193,7 @@ test('a backfill dry run plans every session, subagents against their parent’s
   await store.setProjectMap({
     projects: [
       { projectId: 'template', roots: ['/w/template'], repositories: [] },
-      { projectId: 'zealot', roots: ['/z'], repositories: [] },
+      { projectId: 'warehouse', roots: ['/z'], repositories: [] },
     ],
   });
   const archive: RoutingArchive = {
@@ -201,9 +201,13 @@ test('a backfill dry run plans every session, subagents against their parent’s
     recordPlan: (b) => store.recordPlan(b, routed),
     routingDue: (b) => store.routingDue(b),
   };
-  // The leak: a template session UserEvidence holds whole.
+  // The leak: a template session Westwind holds whole.
   const { id: leaked, digest } = await store.capture(session('leaked', 2), { cwd: '/w/template' });
-  await store.delivered(leaked, JSON.stringify(['https://ue.example', '/', 'standalone']), digest);
+  await store.delivered(
+    leaked,
+    JSON.stringify(['https://westwind.example', '/', 'standalone']),
+    digest,
+  );
   const { id: root } = await store.capture(session('root', 2), { cwd: '/z' });
   const { id: child } = await store.capture(
     session('root/agent-x', 2, {
@@ -218,8 +222,8 @@ test('a backfill dry run plans every session, subagents against their parent’s
   );
   const answers: Record<string, string[]> = {
     leaked: ['personal'],
-    root: ['userevidence'],
-    'root/agent-x': ['userevidence'],
+    root: ['westwind'],
+    'root/agent-x': ['westwind'],
   };
   const planner: SuggestModel = {
     model: 'claude-sonnet-5-5',
@@ -234,23 +238,23 @@ test('a backfill dry run plans every session, subagents against their parent’s
   const dry = await runBackfill(archive, planner, { dryRun: true });
   expect(dry).toMatchObject({ dryRun: true, due: 3, valid: 3, held: 0 });
   expect(dry.rows.find((r) => r.archiveId === leaked)).toMatchObject({
-    holds: ['userevidence'],
-    deletes: ['userevidence'],
+    holds: ['westwind'],
+    deletes: ['westwind'],
     adds: [],
   });
   expect(dry.rows.find((r) => r.archiveId === child)).toMatchObject({
     status: 'valid',
-    adds: ['userevidence'],
+    adds: ['westwind'],
   });
-  expect(dry.moves).toEqual({ 'userevidence → personal': 1, 'nowhere → userevidence': 2 });
+  expect(dry.moves).toEqual({ 'westwind → personal': 1, 'nowhere → westwind': 2 });
   expect(await store.db.routingPlan.count()).toBe(0);
   expect(await store.list({ exempt: 'include', parts: 'only' })).toEqual([]);
   // Applied, parents first, pass after pass.
   const applied = await runBackfill(archive, planner);
   expect(applied).toMatchObject({ dryRun: false, valid: 3 });
   expect((await store.list({ exempt: 'include', parts: 'only' })).map((p) => p.routedTo)).toEqual([
-    ['userevidence'],
-    ['userevidence'],
+    ['westwind'],
+    ['westwind'],
   ]);
   expect(root).toBeDefined();
 });
@@ -333,7 +337,7 @@ test('a new charter re-plans with the model from the first entry, over passes, k
     routingDue: (b) => store.routingDue(b),
   };
   const long = session('retuned', 2);
-  long.entries[0]!.text = `${'first window words '.repeat(11_000)} Grant is useless`;
+  long.entries[0]!.text = `${'first window words '.repeat(11_000)} Priya is useless`;
   long.entries[1]!.text = 'second window words '.repeat(11_000);
   const { id } = await store.capture(long, { cwd: '/w/template' });
   // Under the old charter: two windows, the first redacting a coworker remark.
@@ -352,7 +356,7 @@ test('a new charter re-plans with the model from the first entry, over passes, k
           ],
           redactions:
             from === 0 && name === 'old'
-              ? [{ entry: 0, text: 'Grant is useless', reason: 'coworker' }]
+              ? [{ entry: 0, text: 'Priya is useless', reason: 'coworker' }]
               : [],
         }),
       };
@@ -376,5 +380,5 @@ test('a new charter re-plans with the model from the first entry, over passes, k
   expect(await store.routingDue({ limit: 10, planKey: routeKey('new') })).toEqual([]);
   const [part] = await store.list({ exempt: 'include', parts: 'only' });
   const text = (await store.read(part!.id))!.snapshot.entries.map((e) => e.text).join('');
-  expect(text).not.toContain('Grant is useless');
+  expect(text).not.toContain('Priya is useless');
 });

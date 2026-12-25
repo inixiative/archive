@@ -103,14 +103,14 @@ test('Atlas concepts come from files tool calls touched, in any root, never from
 test('references in plain text, one per mention, as archiveReferences counts them', () => {
   expect(
     referencesIn(
-      'Part of https://linear.app/acme/issue/zlt-88/title; see github.com/Acme/Widgets/pull/5 and linear.app/acme/issue/ZLT-88',
+      'Part of https://linear.app/acme/issue/acm-88/title; see github.com/Acme/Widgets/pull/5 and linear.app/acme/issue/ACM-88',
     ),
   ).toEqual([
     { integration: 'github', ref: 'acme/widgets#5' },
-    { integration: 'linear', ref: 'ZLT-88' },
-    { integration: 'linear', ref: 'ZLT-88' },
+    { integration: 'linear', ref: 'ACM-88' },
+    { integration: 'linear', ref: 'ACM-88' },
   ]);
-  expect(referencesIn('ZLT-88 bare', defaultIntegrations)).toEqual([]);
+  expect(referencesIn('ACM-88 bare', defaultIntegrations)).toEqual([]);
 });
 
 test('a path resolves to the project holding it, the longest root winning', () => {
@@ -155,13 +155,13 @@ test('write mode: redirects, sed -i, cp/mv targets, path verbs, git and gh, neve
   ]);
   expect(w('git worktree list').writes).toEqual([]);
   for (const repo of [
-    '-R UserEvidence/zealot',
-    '--repo userevidence/zealot',
-    '--repo=userevidence/zealot',
+    '-R WestWind/warehouse',
+    '--repo westwind/warehouse',
+    '--repo=westwind/warehouse',
   ])
     expect(w(`gh pr create ${repo} --title x`)).toMatchObject({
       writes: [],
-      repositories: ['userevidence/zealot'],
+      repositories: ['westwind/warehouse'],
     });
   expect(w('gh pr comment 5 --body hi').writes).toEqual(['/w/a']);
   expect(w('gh pr view 5 --repo a/b').repositories).toEqual([]);

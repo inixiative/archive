@@ -1159,7 +1159,7 @@ export type BackfillRow = {
 export type BackfillReport = Omit<RoutingReport, 'sessions'> & {
   dryRun: boolean;
   rows: BackfillRow[];
-  /** Sessions per change, e.g. `userevidence → personal`. */
+  /** Sessions per change, e.g. `westwind → personal`. */
   moves: Record<string, number>;
 };
 

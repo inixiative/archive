@@ -274,7 +274,7 @@ test('outbox rows no route will deliver are released, and their revisions compac
 
 // More live shapes (2026-10-18), shortened.
 const yourQuestions =
-  'Your questions have been answered: "Publishing json-rules 2.26.0 can\'t affect Zealot (it\'s locked at 2.24.0). Should I publish now?"="Publish now (Recommended)". You can now continue with these answers in mind.';
+  'Your questions have been answered: "Publishing json-rules 2.26.0 can\'t affect Warehouse (it\'s locked at 2.24.0). Should I publish now?"="Publish now (Recommended)". You can now continue with these answers in mind.';
 const rejectedSilently =
   "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.\n\nNote: The user's next message may contain a correction or preference.";
 const planApproved =
@@ -369,7 +369,7 @@ test('a Codex async question survives the strip unless its answer message carrie
 test('references cut by the 100 cap are counted in coverage', () => {
   const issues = Array.from(
     { length: 130 },
-    (_, i) => `https://linear.app/acme/issue/ZLT-${i + 1}`,
+    (_, i) => `https://linear.app/acme/issue/ACM-${i + 1}`,
   );
   const snapshot = archiveSnapshotSchema.parse({
     ...capturedBefore(),

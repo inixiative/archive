@@ -53,10 +53,10 @@ test('collector matches exact provider cwd, retries partial files and keeps manu
   };
   try {
     writeFileSync(join(dir, 'wanted.jsonl'), rows('wanted', root));
-    writeFileSync(join(dir, 'ue.jsonl'), rows('ue', '/work/ue'));
+    writeFileSync(join(dir, 'westwind.jsonl'), rows('westwind', '/work/westwind'));
     writeFileSync(join(dir, 'nested.jsonl'), rows('nested', root + '/other-checkout'));
     writeFileSync(join(dir, 'partial.jsonl'), rows('partial', root) + '{');
-    symlinkSync(join(dir, 'ue.jsonl'), join(dir, 'linked.jsonl'));
+    symlinkSync(join(dir, 'westwind.jsonl'), join(dir, 'linked.jsonl'));
     const first = await collectSessions(store, config);
     expect(first).toMatchObject({ imported: 1, unchanged: 0, failed: 1, skipped: 2 });
     const id = (await await store.list())[0].id;
@@ -91,7 +91,7 @@ test('Claude cwd metadata is collected without treating a destination name in te
       join(dir, 'session.jsonl'),
       JSON.stringify({
         sessionId: 'claude-1',
-        cwd: '/work/ue',
+        cwd: '/work/westwind',
         gitBranch: 'feat/tags',
         type: 'user',
         uuid: 'msg-1',
@@ -101,13 +101,13 @@ test('Claude cwd metadata is collected without treating a destination name in te
     const result = await collectSessions(store, {
       directory: dir,
       source: 'claude-code',
-      projectId: 'userevidence',
-      projectRoots: ['/work/ue'],
+      projectId: 'westwind',
+      projectRoots: ['/work/westwind'],
     });
     expect(result.imported).toBe(1);
-    expect((await store.list())[0].projectId).toBe('userevidence');
+    expect((await store.list())[0].projectId).toBe('westwind');
     // A branch without a GitHub repository references no integration.
-    expect((await store.list())[0].tags).toEqual(['project:userevidence']);
+    expect((await store.list())[0].tags).toEqual(['project:westwind']);
     expect((await store.list())[0].references).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

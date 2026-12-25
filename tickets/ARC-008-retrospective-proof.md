@@ -8,7 +8,7 @@ More stored sessions do not establish that an agent team is becoming more compet
 
 ## Goal
 
-Use real UserEvidence work for an initial retrospective that recovers human corrections, connects them to available outcomes, and proposes contextual lessons with source references.
+Use real work for an initial retrospective that recovers human corrections, connects them to available outcomes, and proposes contextual lessons with source references.
 
 ## Desired outcomes
 

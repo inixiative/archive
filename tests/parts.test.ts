@@ -12,7 +12,7 @@ const session = (sessionId: string, entries: Pick<ArchiveEntry, 'kind' | 'text'>
     sessionId,
     title: 'Investor advice, then template work',
     projectId: 'template',
-    tags: ['project:template', 'project:zealot', 'atlas:x'],
+    tags: ['project:template', 'project:warehouse', 'atlas:x'],
     references: [{ integration: 'github', ref: 'inixiative/template' }],
     capturedAt: 1,
     coverage: { reasoning: 'unavailable', completeness: 'recorded', omissions: [] },
@@ -28,8 +28,8 @@ const sample = () =>
   session('s1', [
     { kind: 'user', text: 'My advisor says raise now' },
     { kind: 'assistant', text: 'Noted' },
-    { kind: 'user', text: 'Port the error envelope; Vlad deleted my work' },
-    { kind: 'assistant', text: 'Sorry Vlad deleted your work. Ported.' },
+    { kind: 'user', text: 'Port the error envelope; Dana deleted my work' },
+    { kind: 'assistant', text: 'Sorry Dana deleted your work. Ported.' },
     { kind: 'user', text: 'thanks' },
   ]);
 
@@ -43,8 +43,8 @@ test('a part publishes its kept entries with every redaction applied, its own ti
       projects: new Set(['template']),
     },
     [
-      { entryId: 'e2', text: 'Vlad deleted my work', reason: 'coworker' },
-      { entryId: 'e3', text: 'Vlad deleted your work', reason: 'coworker' },
+      { entryId: 'e2', text: 'Dana deleted my work', reason: 'coworker' },
+      { entryId: 'e3', text: 'Dana deleted your work', reason: 'coworker' },
     ],
   );
   expect(part.sessionId).toBe('s1#part-e2');
@@ -70,9 +70,9 @@ test('a part publishes its kept entries with every redaction applied, its own ti
   const echoed = partSnapshot(
     sample(),
     { firstEntryId: 'e2', lastEntryId: 'e3', entryIds: ['e2', 'e3'], projects: new Set() },
-    [{ entryId: 'e2', text: 'Vlad', reason: 'coworker' }],
+    [{ entryId: 'e2', text: 'Dana', reason: 'coworker' }],
   );
-  expect(echoed.entries.map((e) => e.text).join(' ')).not.toContain('Vlad');
+  expect(echoed.entries.map((e) => e.text).join(' ')).not.toContain('Dana');
   expect(echoed.projectId).toBeUndefined();
   expect(partSessionId('x'.repeat(250), 'e1').length).toBeLessThanOrEqual(256);
 });
@@ -88,14 +88,14 @@ test('parts are local rows: out of listings, suggestions and retention; supersed
     );
   const applied = await store.applyParts(id, [
     { snapshot: build('e2', 'e3', ['e2', 'e3']), organizations: ['inixiative'] },
-    { snapshot: build('e4', 'e4', ['e4']), organizations: ['inixiative', 'userevidence'] },
+    { snapshot: build('e4', 'e4', ['e4']), organizations: ['inixiative', 'westwind'] },
   ]);
   expect(applied.kept).toHaveLength(2);
   expect((await store.list({ exempt: 'include' })).map((a) => a.id)).toEqual([id]);
   const parts = await store.list({ exempt: 'include', parts: 'only' });
   expect(parts.map((p) => [p.sessionId, p.partOf, p.routedTo]).sort()).toEqual([
     ['s1#part-e2', id, ['inixiative']],
-    ['s1#part-e4', id, ['inixiative', 'userevidence']],
+    ['s1#part-e4', id, ['inixiative', 'westwind']],
   ]);
   const queue = await store.suggestionQueue({ key: 'k', limit: 10 });
   expect(queue?.items.map((i) => i.archiveId)).toEqual([id]);
@@ -140,14 +140,14 @@ test('a re-add the writer means (restore) lifts a destination’s tombstone; wit
 
 test('L4: overlapping redactions are one span over the original text; nothing between them survives', () => {
   const s = session('overlap', [
-    { kind: 'user', text: 'I am interviewing at another company; Vlad is useless. Ship it.' },
+    { kind: 'user', text: 'I am interviewing at another company; Dana is useless. Ship it.' },
   ]);
   const part = partSnapshot(
     s,
     { firstEntryId: 'e0', lastEntryId: 'e0', entryIds: ['e0'], projects: new Set() },
     [
       { entryId: 'e0', text: 'interviewing at another company', reason: 'career' },
-      { entryId: 'e0', text: 'company; Vlad is useless', reason: 'coworker' },
+      { entryId: 'e0', text: 'company; Dana is useless', reason: 'coworker' },
     ],
   );
   expect(part.entries[0]!.text).toBe('I am [redacted: career, coworker]. Ship it.');
@@ -171,13 +171,13 @@ test('S6: a part carries only its organizations’ project tags and no whole-ses
 
 test('(3) echoes are redacted: case and whitespace variants, shared runs of four words, and a roster name’s clause', () => {
   const s = session('echo', [
-    { kind: 'user', text: 'ugh, vlad deleted a bunch of my work again. Ship the fix.' },
+    { kind: 'user', text: 'ugh, dana deleted a bunch of my work again. Ship the fix.' },
     {
       kind: 'assistant',
-      text: 'Sorry Vlad deleted a bunch of your work; restored it. Ship the fix.',
+      text: 'Sorry Dana deleted a bunch of your work; restored it. Ship the fix.',
     },
-    { kind: 'assistant', text: 'UGH,  VLAD deleted a bunch of my\nwork again' },
-    { kind: 'assistant', text: 'Grant reviewed the PR.' },
+    { kind: 'assistant', text: 'UGH,  DANA deleted a bunch of my\nwork again' },
+    { kind: 'assistant', text: 'Priya reviewed the PR.' },
   ]);
   const part = partSnapshot(
     s,
@@ -186,21 +186,21 @@ test('(3) echoes are redacted: case and whitespace variants, shared runs of four
       lastEntryId: 'e3',
       entryIds: ['e0', 'e1', 'e2', 'e3'],
       projects: new Set(),
-      roster: ['Vlad', 'Grant'],
+      roster: ['Dana', 'Priya'],
     },
-    [{ entryId: 'e0', text: 'vlad deleted a bunch of my work again', reason: 'coworker' }],
+    [{ entryId: 'e0', text: 'dana deleted a bunch of my work again', reason: 'coworker' }],
   );
   const texts = part.entries.map((e) => e.text);
-  for (const text of texts.slice(0, 3)) expect(text.toLowerCase()).not.toContain('vlad');
+  for (const text of texts.slice(0, 3)) expect(text.toLowerCase()).not.toContain('dana');
   expect(texts[0]).toContain('Ship the fix.');
   expect(texts[1]).toContain('Ship the fix.');
   // A roster name the redactions never touched stays.
-  expect(texts[3]).toBe('Grant reviewed the PR.');
+  expect(texts[3]).toBe('Priya reviewed the PR.');
 });
 
 test('P2: the roster clause fires only for coworker redactions, and matches the name in any case', () => {
   const s = session('grant', [
-    { kind: 'user', text: 'I applied for a grant at UE' },
+    { kind: 'user', text: 'I applied for a grant at westwind' },
     {
       kind: 'assistant',
       text: 'Issue the Signet grant to the Foundry. Revoke the grant on deletion.',
@@ -216,7 +216,7 @@ test('P2: the roster clause fires only for coworker redactions, and matches the 
       projects: new Set(),
       roster: ['Grant'],
     },
-    [{ entryId: 'e0', text: 'I applied for a grant at UE', reason: 'career' }],
+    [{ entryId: 'e0', text: 'I applied for a grant at westwind', reason: 'career' }],
   );
   expect(part.entries[1]!.text).toBe(
     'Issue the Signet grant to the Foundry. Revoke the grant on deletion.',
