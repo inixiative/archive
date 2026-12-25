@@ -114,7 +114,7 @@ test('a run marker never stamps from a collector root or above, nor from home or
     expect(() => stampRunDirectory(repo, 'test')).toThrow('git work tree');
     // Not above a checkout either (`~/code`), nor at or above a collector root (`~/code/inixiative`).
     const code = join(repo, 'code');
-    mkdirSync(join(code, 'zealot', '.git'), { recursive: true });
+    mkdirSync(join(code, 'warehouse', '.git'), { recursive: true });
     expect(() => stampRunDirectory(code, 'test', [])).toThrow('above a git checkout');
     const container = join(repo, 'container');
     mkdirSync(join(container, 'org'), { recursive: true });

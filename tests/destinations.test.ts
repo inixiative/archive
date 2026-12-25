@@ -351,35 +351,35 @@ test('routing is per organization: a part publishes to every organization its pl
       tokenEnv: 'ARCHIVE_TOKEN',
     });
     connectDestination(file, direct('inixiative', 'https://inixiative.example'));
-    connectDestination(file, direct('userevidence', 'https://userevidence.example'));
+    connectDestination(file, direct('westwind', 'https://westwind.example'));
     setOrganization(file, { id: 'inixiative', projects: ['inixiative', 'template', 'tribe'] });
-    setOrganization(file, { id: 'userevidence', projects: ['userevidence'] });
+    setOrganization(file, { id: 'westwind', projects: ['westwind'] });
     // A project belongs to at most one organization.
-    expect(() => setOrganization(file, { id: 'userevidence', projects: ['template'] })).toThrow(
+    expect(() => setOrganization(file, { id: 'westwind', projects: ['template'] })).toThrow(
       'another organization',
     );
     const routed = readRouting(file);
     const urls = (session: { partOf?: string | null; routedTo?: string[] }) =>
       sessionDestinations(routed, { source: 'claude-code', ...session }).map((d) => d.url);
     // Parts publish to the organizations their plan gives them, several at once.
-    expect(urls({ partOf: 'session', routedTo: ['inixiative', 'userevidence'] })).toEqual([
+    expect(urls({ partOf: 'session', routedTo: ['inixiative', 'westwind'] })).toEqual([
       'https://inixiative.example/',
-      'https://userevidence.example/',
+      'https://westwind.example/',
     ]);
     expect(
       sessionOrganizations(routed, {
         source: 'claude-code',
         partOf: 'session',
-        routedTo: ['userevidence'],
+        routedTo: ['westwind'],
       }),
-    ).toEqual(['userevidence']);
+    ).toEqual(['westwind']);
     // A session itself, a part routed nowhere, or to an undeclared organization, publishes nowhere.
     expect(urls({ partOf: null, routedTo: ['inixiative'] })).toEqual([]);
     expect(urls({ partOf: 'session', routedTo: [] })).toEqual([]);
     expect(urls({ partOf: 'session', routedTo: ['acme'] })).toEqual([]);
     expect(() => setOrganization(file, { id: 'x', projects: ['unrouted'] })).toThrow();
     // Removing an organization takes its destinations; its projects stay local.
-    expect(removeOrganization(file, 'userevidence')).toBe(true);
+    expect(removeOrganization(file, 'westwind')).toBe(true);
     expect(readRouting(file).destinations.map((d) => d.organizationId)).toEqual(['inixiative']);
   } finally {
     rmSync(dir, { recursive: true, force: true });

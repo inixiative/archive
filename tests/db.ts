@@ -17,7 +17,7 @@ export const TEST_DATABASES = [
   'serve',
   'acme',
   'inixiative',
-  'userevidence',
+  'westwind',
 ] as const;
 export type TestDatabase = (typeof TEST_DATABASES)[number];
 

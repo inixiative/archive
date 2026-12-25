@@ -35,7 +35,7 @@ test('folder globs normalize like Atlas and Gloss entries, and an empty one is r
   // Excludes that cover everything are refused; narrower ones are not.
   for (const broad of ['**', '*', '/*', '~', '~/', homedir(), dirname(homedir())])
     expect(() => excludeGlob(broad)).toThrow('covers every session');
-  expect(excludeGlob('~/code/zealot')).toBe(join(homedir(), 'code/zealot'));
+  expect(excludeGlob('~/code/warehouse')).toBe(join(homedir(), 'code/warehouse'));
   expect(agentsConfigSchema.safeParse({ exclude: ['**'], collectors: [] }).success).toBe(false);
   expect(agentsConfigSchema.safeParse({ include: ['**'], collectors: [] }).success).toBe(true);
   const parsed = agentsConfigSchema.parse({
@@ -298,11 +298,11 @@ test('a collector tags an org-level session, and its subagent, with the projects
 test('touched means accessed: file tool paths, shell arguments, cd and git -C; never content, prompts or prose', () => {
   const home = homedir();
   const org = join(home, 'code/inixiative');
-  const zealot = join(home, 'code/zealot');
+  const warehouse = join(home, 'code/warehouse');
   const projects = [
     { projectId: 'inixiative', roots: [org] },
     { projectId: 'template', roots: [join(org, 'template'), join(org, 'template/.worktrees/a')] },
-    { projectId: 'userevidence', roots: [zealot, join(zealot, '.worktrees/pr')] },
+    { projectId: 'westwind', roots: [warehouse, join(warehouse, '.worktrees/pr')] },
   ];
   const claude = (name: string, input: object) => ({
     kind: 'tool-call' as const,
@@ -318,39 +318,43 @@ test('touched means accessed: file tool paths, shell arguments, cd and git -C; n
   const tags = (entries: Pick<ArchiveEntry, 'kind' | 'text'>[], cwd = org) =>
     projectTags(snapshot(entries), projects, cwd).sort();
 
-  // O4: an orchestrator session that only names ~/code/zealot in prompts, reports, written
-  // content, a heredoc or a commit message is not tagged userevidence.
+  // O4: an orchestrator session that only names ~/code/warehouse in prompts, reports, written
+  // content, a heredoc or a commit message is not tagged westwind.
   expect(
     tags([
-      { kind: 'user', text: 'Look at ~/code/zealot/apps/api' },
-      { kind: 'assistant', text: 'I read /Users/x/code/zealot/README.md' },
-      claude('Agent', { prompt: `Review ${zealot}/apps/api for me`, description: 'review' }),
-      claude('SendMessage', { to: 'main', message: `Done in ${zealot}/apps` }),
-      claude('Write', { file_path: join(org, 'notes.md'), content: `See ${zealot}/apps/api` }),
-      claude('Edit', { file_path: join(org, 'a.md'), old_string: 'x', new_string: `${zealot}/x` }),
-      claude('Bash', {
-        command: `cat > /tmp/r.md <<'EOF'\nZealot work lives in ${zealot}/apps\nEOF\ngit commit -m "touch ${zealot}/apps"`,
-        description: `mentions ${zealot}`,
+      { kind: 'user', text: 'Look at ~/code/warehouse/apps/api' },
+      { kind: 'assistant', text: 'I read /Users/x/code/warehouse/README.md' },
+      claude('Agent', { prompt: `Review ${warehouse}/apps/api for me`, description: 'review' }),
+      claude('SendMessage', { to: 'main', message: `Done in ${warehouse}/apps` }),
+      claude('Write', { file_path: join(org, 'notes.md'), content: `See ${warehouse}/apps/api` }),
+      claude('Edit', {
+        file_path: join(org, 'a.md'),
+        old_string: 'x',
+        new_string: `${warehouse}/x`,
       }),
-      claude('Bash', { command: `echo "the repo is ${zealot}/apps"` }),
+      claude('Bash', {
+        command: `cat > /tmp/r.md <<'EOF'\nWarehouse work lives in ${warehouse}/apps\nEOF\ngit commit -m "touch ${warehouse}/apps"`,
+        description: `mentions ${warehouse}`,
+      }),
+      claude('Bash', { command: `echo "the repo is ${warehouse}/apps"` }),
     ]),
   ).toEqual(['project:inixiative']);
 
   // Access counts: file tools, shell arguments, cd and git -C, Codex commands and patches.
-  expect(tags([claude('Read', { file_path: `${zealot}/apps/api/index.ts` })])).toEqual([
-    'project:userevidence',
+  expect(tags([claude('Read', { file_path: `${warehouse}/apps/api/index.ts` })])).toEqual([
+    'project:westwind',
   ]);
-  expect(tags([claude('Grep', { pattern: 'x', path: '~/code/zealot/apps' })])).toEqual([
-    'project:userevidence',
+  expect(tags([claude('Grep', { pattern: 'x', path: '~/code/warehouse/apps' })])).toEqual([
+    'project:westwind',
   ]);
   expect(tags([claude('Bash', { command: 'cd template/apps && ls ../package.json' })])).toEqual([
     'project:template',
   ]);
-  expect(tags([codex('exec_command', { cmd: 'git status', workdir: zealot })])).toEqual([
-    'project:userevidence',
+  expect(tags([codex('exec_command', { cmd: 'git status', workdir: warehouse })])).toEqual([
+    'project:westwind',
   ]);
-  expect(tags([codex('shell', { command: ['ls', `${zealot}/apps`] })])).toEqual([
-    'project:userevidence',
+  expect(tags([codex('shell', { command: ['ls', `${warehouse}/apps`] })])).toEqual([
+    'project:westwind',
   ]);
   expect(
     tags([
@@ -362,15 +366,15 @@ test('touched means accessed: file tool paths, shell arguments, cd and git -C; n
   ).toEqual(['project:template']);
   expect(
     tags([
-      codex('exec', `const r = await tools.exec_command({cmd:"cat ${zealot}/package.json"});`),
+      codex('exec', `const r = await tools.exec_command({cmd:"cat ${warehouse}/package.json"});`),
     ]),
-  ).toEqual(['project:userevidence']);
+  ).toEqual(['project:westwind']);
   // Codex messages and plans name paths without accessing them.
-  expect(tags([codex('send_message', { target: 'x', message: `${zealot}/apps` })])).toEqual([]);
+  expect(tags([codex('send_message', { target: 'x', message: `${warehouse}/apps` })])).toEqual([]);
 
   // O2: a project's own root counts, even one that holds its own worktrees.
-  expect(tags([claude('Bash', { command: 'git -C ~/code/zealot log -1' })])).toEqual([
-    'project:userevidence',
+  expect(tags([claude('Bash', { command: 'git -C ~/code/warehouse log -1' })])).toEqual([
+    'project:westwind',
   ]);
   expect(tags([claude('Bash', { command: `git -C ${org}/template status` })])).toEqual([
     'project:template',

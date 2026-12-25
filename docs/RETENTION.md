@@ -34,7 +34,7 @@ Each collector captures only sessions whose recorded `cwd` exactly equals one of
 | cwd | Claude Code | Codex | Notes |
 |---|---|---|---|
 | `~/code/inixiative` (the orchestrator threads) | 23 + 125 (429 MB) | 43 (703 MB) | **The most important sessions.** Only 2 Claude and 1 Codex were imported by hand on 2026-09-21. |
-| `~/code/zealot` (+ worktrees) | 25 + 34 | — | UserEvidence; a `userevidence` destination exists, no collector. |
+| `~/code/warehouse` (+ worktrees) | 25 + 34 | — | A `westwind` destination exists, no collector. |
 | `template`, `oracle`, `config`, `json-rules`, `transitions`, `agent-session`, `tribe` (+ worktrees) | ~120 subagent files | 2 (tribe) | |
 | `kingdom/apps/api/…` and other subdirectories | a few | | Nested directories never match an exact root. |
 | Temp fixtures (`/private/var/folders/…/native-text-controlled-*`, `vcr-scenario-*`, scratchpads) | dozens | dozens | Test and probe sessions; should stay out. |
@@ -48,7 +48,7 @@ The collector scans every 30 seconds, so a session whose cwd *is* mapped is capt
 | foundry (`d8deab98-…`) | 107 Claude (85 subagents) + 4 Foundry | 2026-09-24 |
 | kingdom (`proj_01a0e466-…`) | 79 Claude (77 subagents) | 2026-09-23 |
 | archive | 10 Claude (all subagents) + 1 Codex | 2026-09-30 |
-| inixiative, userevidence, foundry (Codex), personal (ChatGPT) | 1–2 each, hand imports | 2026-02-17 to 2026-09-21 |
+| inixiative, westwind, foundry (Codex), personal (ChatGPT) | 1–2 each, hand imports | 2026-02-17 to 2026-09-21 |
 | none (Foundry captures with no project) | 43 | 2026-10-01 |
 | `P` | 32 Foundry captures | 2026-10-08 |
 
@@ -85,7 +85,7 @@ Collectors to add on this machine (an `agents.json` edit, no code):
 | Name | Roots | projectId |
 |---|---|---|
 | `claude-code.inixiative`, `codex.inixiative` | `~/code/inixiative` | `inixiative` (destination exists) |
-| `claude-code.zealot`, `codex.zealot` | `~/code/zealot` | `userevidence` (destination exists, Render) |
+| `claude-code.warehouse`, `codex.warehouse` | `~/code/warehouse` | `westwind` (destination exists) |
 | per repo, or one collector with several roots | `template`, `oracle`, `config`, `json-rules`, `transitions`, `agent-session`, `tribe`, `whitepaper` | one projectId each |
 
 And remove the `kingdom-workspace` roots.
@@ -214,7 +214,7 @@ retention: {
 - **Personal and organization Archives** are separate deployments, so each owner sets its own policy. Kingdom shows and edits the hosted ones through the Archive integration's settings endpoints (`settings/read`, `settings/update`), under a Signet that grants `settings.write`.
 - **The local Archive is multi-project.** Per-project overrides: `retention.projects[projectId]` with the same fields. `unrouted` defaults to `summarizeAfterDays: 14`.
 - **Retention is per copy.** Each Archive prunes its own copy; deletions and tier changes do not sync. A hosted org Archive can keep forever what a laptop prunes.
-- **Zealot / UserEvidence.** Zealot sessions get their own collector and projectId `userevidence`, in the `userevidence` organization, which publishes to the UserEvidence Archive (Render). Routing is per organization (Aron, 2026-10-18: "Projects are tags"); since 0.23.0 a session's routing plan cuts it into parts and sends each part to the organizations whose work it is (README, "Routing"). They are never summarized by an inixiative-paired Foundry. Summaries are generated under the session's own boundary: Foundry runs the summarizer only with a model account and owner that match the projectId's context. Until that context exists in Foundry, `userevidence` sessions stay **keep** locally and are never summarized.
+- **Another organization's work.** `~/code/warehouse` sessions get their own collector and projectId `westwind`, in the `westwind` organization, which publishes to the westwind Archive. Routing is per organization (Aron, 2026-10-18: "Projects are tags"); since 0.23.0 a session's routing plan cuts it into parts and sends each part to the organizations whose work it is (README, "Routing"). They are never summarized by an inixiative-paired Foundry. Summaries are generated under the session's own boundary: Foundry runs the summarizer only with a model account and owner that match the projectId's context. Until that context exists in Foundry, `westwind` sessions stay **keep** locally and are never summarized.
 
 ## 8. Who reads from Archive instead of `~/.claude/projects` (proposal, not built)
 
@@ -250,7 +250,7 @@ No parallel store: summaries are revisions, tombstones are Archive rows, setting
 
 ## 9. Build order (history: steps 3 and 4 built except `coverage`, step 5 half built)
 
-1. **Coverage now (no code):** add the inixiative, zealot and per-repo collectors, drop the `kingdom-workspace` roots, `archive agents install`. This captures the 23 + 125 orchestrator sessions and 43 Codex sessions before Claude's cleanup reaches them. Run collectors from the installed package, not the shared checkout.
+1. **Coverage now (no code):** add the inixiative, `warehouse` and per-repo collectors, drop the `kingdom-workspace` roots, `archive agents install`. This captures the 23 + 125 orchestrator sessions and 43 Codex sessions before Claude's cleanup reaches them. Run collectors from the installed package, not the shared checkout.
 2. **Stop test pollution:** Foundry tests and probes must not write to the machine's Archive; delete the `P` captures.
 3. **Revision compaction** (§6.1), compacting existing data in the background maintenance. Built 2026-10-18.
 4. **Catch-all collector, exclusions and `archive coverage`** (§3.1–3.2).
@@ -272,7 +272,7 @@ Against a real Postgres, as the existing tests do (`tests/db.ts`):
 8. Ten reads spread over 60 days keep a session's usefulness above `keepScore`.
 9. A pruned tombstone with an unchanged source file is `unchanged` on the next scan; a resumed session is re-captured into keep.
 10. Removing a `fixture` citation drops the session back to its score on the next run.
-11. A `userevidence` session is never summarized by an inixiative-paired Foundry and never published to an inixiative destination.
+11. A `westwind` session is never summarized by an inixiative-paired Foundry and never published to an inixiative destination.
 12. Per-project overrides: `unrouted` summarizes at 14 days while `inixiative` keeps the default.
 13. A hard `delete` leaves its `RetentionLog` rows.
 14. Publication, listing and `head` do not change `accessCount`; `read` and search hits do.

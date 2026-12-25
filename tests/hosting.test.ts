@@ -53,7 +53,7 @@ const snapshot = (projectId = 'inixiative', sessionId = 'one') =>
     sessionId,
     title: 'Routing test',
     projectId,
-    tags: ['personal', 'userevidence'],
+    tags: ['personal', 'westwind'],
     capturedAt: 1,
     coverage: { reasoning: 'unavailable', completeness: 'recorded', omissions: [] },
     entries: [
@@ -135,13 +135,12 @@ test('hosted auth, compacted revisions, concurrent-write conflicts and bounded s
     expect(found.data.archives.reduce((n, a) => n + a.tokenCount, 0)).toBe(found.data.tokenCount);
     expect(
       searchResponse.parse(
-        await (await handler(request('search', { projectId: 'userevidence' }))).json(),
+        await (await handler(request('search', { projectId: 'westwind' }))).json(),
       ).data.archives,
     ).toHaveLength(0);
     expect(
-      searchResponse.parse(
-        await (await handler(request('search', { query: 'userevidence' }))).json(),
-      ).data.archives,
+      searchResponse.parse(await (await handler(request('search', { query: 'westwind' }))).json())
+        .data.archives,
     ).toHaveLength(2);
     expect((await handler(request('search', { integrationId: 'not-standalone' }))).status).toBe(
       400,
@@ -153,7 +152,7 @@ test('hosted auth, compacted revisions, concurrent-write conflicts and bounded s
 test('three organizations stay isolated; projects no organization owns remain local', async () => {
   const local = await freshStore();
   const instances = [];
-  for (const projectId of ['acme', 'inixiative', 'userevidence'] as const) {
+  for (const projectId of ['acme', 'inixiative', 'westwind'] as const) {
     await freshStore(projectId);
     instances.push({
       projectId,
@@ -167,7 +166,7 @@ test('three organizations stay isolated; projects no organization owns remain lo
   process.env.ARCHIVE_ROUTING_TEST_TOKEN = token;
   try {
     // Each session is planned to its own organization; one no plan routes stays here.
-    for (const projectId of ['acme', 'inixiative', 'userevidence', 'unknown']) {
+    for (const projectId of ['acme', 'inixiative', 'westwind', 'unknown']) {
       const { id } = await local.capture(snapshot(projectId, projectId));
       if (projectId !== 'unknown') await routeWhole(local, id, [projectId]);
     }
@@ -388,7 +387,7 @@ test('parts publish to every organization their plan gives them; a re-plan delet
     projectId: string;
     instance: Awaited<ReturnType<typeof startArchiveServer>>;
   }[] = [];
-  for (const projectId of ['inixiative', 'userevidence'] as const) {
+  for (const projectId of ['inixiative', 'westwind'] as const) {
     await freshStore(projectId);
     instances.push({
       projectId,
@@ -409,14 +408,14 @@ test('parts publish to every organization their plan gives them; a re-plan delet
     }));
     const routed = routing(destinations, {
       inixiative: ['inixiative', 'template', 'kingdom', 'tribe'],
-      userevidence: ['userevidence'],
+      westwind: ['westwind'],
     });
-    const ue = instances[1]!.instance.store;
-    // A session published whole to UserEvidence before routing was planned (the leak), whose plan
-    // now keeps it personal; one work for both; one for UserEvidence; one not planned yet.
+    const westwind = instances[1]!.instance.store;
+    // A session published whole to Westwind before routing was planned (the leak), whose plan
+    // now keeps it personal; one work for both; one for Westwind; one not planned yet.
     const leaked = await local.capture(snapshot('inixiative', 'leaked'));
     const leakedCopy = (await local.read(leaked.id))!;
-    await ue.capture(leakedCopy.snapshot, { previousDigest: null });
+    await westwind.capture(leakedCopy.snapshot, { previousDigest: null });
     await local.delivered(leaked.id, destinationIdentity(destinations[1]!), leakedCopy.digest);
     await local.db.routingPlan.create({
       data: {
@@ -431,9 +430,9 @@ test('parts publish to every organization their plan gives them; a re-plan delet
       },
     });
     const mixed = await local.capture(snapshot('inixiative', 'mixed'));
-    const mixedPart = await routeWhole(local, mixed.id, ['inixiative', 'userevidence']);
-    await routeWhole(local, (await local.capture(snapshot('userevidence', 'ue-own'))).id, [
-      'userevidence',
+    const mixedPart = await routeWhole(local, mixed.id, ['inixiative', 'westwind']);
+    await routeWhole(local, (await local.capture(snapshot('westwind', 'westwind-own'))).id, [
+      'westwind',
     ]);
     const unplanned = await local.capture(snapshot('inixiative', 'unplanned'));
     // Its whole copy published before routing is a leak too, deleted with no plan needed.
@@ -441,38 +440,38 @@ test('parts publish to every organization their plan gives them; a re-plan delet
     const routes = await routingPreview(local, routed);
     expect(routes.find((r) => r.id === mixedPart)?.organizations).toEqual([
       'inixiative',
-      'userevidence',
+      'westwind',
     ]);
     expect(routes.find((r) => r.id === unplanned.id)?.organizations).toEqual([]);
     const statuses = async () =>
       (await syncArchives(local, routed))
         .map(
           (r) =>
-            `${r.status}:${r.destination === destinations[0]!.url ? 'inixiative' : 'userevidence'}`,
+            `${r.status}:${r.destination === destinations[0]!.url ? 'inixiative' : 'westwind'}`,
         )
         .sort();
     expect(await statuses()).toEqual([
-      'deleted:userevidence',
-      'deleted:userevidence',
+      'deleted:westwind',
+      'deleted:westwind',
       'published:inixiative',
-      'published:userevidence',
-      'published:userevidence',
+      'published:westwind',
+      'published:westwind',
     ]);
     const held = (i: number) =>
       instances[i]!.instance.store.list({ exempt: 'include' }).then((l) =>
         l.map((a) => a.sessionId).sort(),
       );
     expect(await held(0)).toEqual(['mixed#part-one']);
-    expect(await held(1)).toEqual(['mixed#part-one', 'ue-own#part-one']);
+    expect(await held(1)).toEqual(['mixed#part-one', 'westwind-own#part-one']);
     expect(await syncArchives(local, routed)).toEqual([]);
-    // A re-plan moves the mixed part to inixiative only: UserEvidence's copy is deleted.
+    // A re-plan moves the mixed part to inixiative only: Westwind's copy is deleted.
     await routeWhole(local, mixed.id, ['inixiative']);
-    expect(await statuses()).toEqual(['deleted:userevidence']);
-    expect(await held(1)).toEqual(['ue-own#part-one']);
+    expect(await statuses()).toEqual(['deleted:westwind']);
+    expect(await held(1)).toEqual(['westwind-own#part-one']);
     // Routed there again, it is restored, not swallowed by the destination's tombstone.
-    await routeWhole(local, mixed.id, ['inixiative', 'userevidence']);
-    expect(await statuses()).toContain('published:userevidence');
-    expect(await held(1)).toEqual(['mixed#part-one', 'ue-own#part-one']);
+    await routeWhole(local, mixed.id, ['inixiative', 'westwind']);
+    expect(await statuses()).toContain('published:westwind');
+    expect(await held(1)).toEqual(['mixed#part-one', 'westwind-own#part-one']);
   } finally {
     delete process.env.ARCHIVE_ORGANIZATION_TEST_TOKEN;
     for (const { instance } of instances) await instance.close();
@@ -487,13 +486,13 @@ test('L6: every whole-session copy a destination holds is deleted, whatever the 
   try {
     const destination: ArchiveDestination = {
       kind: 'archive',
-      organizationId: 'userevidence',
+      organizationId: 'westwind',
       url: server.url.href,
       tokenEnv: 'ARCHIVE_LEAK_TEST_TOKEN',
     };
     const identity = destinationIdentity(destination);
     const leak = async (sessionId: string, extra: Record<string, unknown> = {}) => {
-      const { id } = await local.capture({ ...snapshot('userevidence', sessionId), ...extra });
+      const { id } = await local.capture({ ...snapshot('westwind', sessionId), ...extra });
       const copy = (await local.read(id))!;
       await remote.capture(copy.snapshot, { previousDigest: null });
       await local.delivered(id, identity, copy.digest);
@@ -508,8 +507,8 @@ test('L6: every whole-session copy a destination holds is deleted, whatever the 
     await local.db.archive.update({ where: { id: superseded }, data: { supersededBy: 'driver' } });
     const exempt = await leak('exempt', { tags: ['run:test'] });
     // A planned part: with publish off it does not go out.
-    const planned = await local.capture(snapshot('userevidence', 'planned'));
-    await routeWhole(local, planned.id, ['userevidence']);
+    const planned = await local.capture(snapshot('westwind', 'planned'));
+    await routeWhole(local, planned.id, ['westwind']);
     const off = { ...routing([destination]), publish: 'off' as const };
     const results = await syncArchives(local, off);
     expect(results.map((r) => [r.id, r.status]).sort()).toEqual(
@@ -534,14 +533,14 @@ test('L7: deleting or pruning a session deletes its parts’ copies first; a par
   try {
     const destination: ArchiveDestination = {
       kind: 'archive',
-      organizationId: 'userevidence',
+      organizationId: 'westwind',
       url: server.url.href,
       tokenEnv: 'ARCHIVE_L7_TEST_TOKEN',
     };
     const routed = routing([destination]);
     const published = async (sessionId: string) => {
-      const { id } = await local.capture(snapshot('userevidence', sessionId));
-      const part = await routeWhole(local, id, ['userevidence']);
+      const { id } = await local.capture(snapshot('westwind', sessionId));
+      const part = await routeWhole(local, id, ['westwind']);
       return { id, part };
     };
     const a = await published('deleted-here');
@@ -564,7 +563,7 @@ test('L7: deleting or pruning a session deletes its parts’ copies first; a par
     );
     expect(await remote.list()).toEqual([]);
     // The deleted part is not restored by the next plan of its session.
-    await routeWhole(local, c.id, ['userevidence']);
+    await routeWhole(local, c.id, ['westwind']);
     expect(await syncArchives(local, routed)).toEqual([]);
     expect(await remote.list()).toEqual([]);
   } finally {
@@ -575,11 +574,11 @@ test('L7: deleting or pruning a session deletes its parts’ copies first; a par
 
 test('publishArchive itself refuses while routing.publish is off', async () => {
   const local = await freshStore();
-  const { id } = await local.capture(snapshot('userevidence', 'guarded'));
-  const part = await routeWhole(local, id, ['userevidence']);
+  const { id } = await local.capture(snapshot('westwind', 'guarded'));
+  const part = await routeWhole(local, id, ['westwind']);
   const destination: ArchiveDestination = {
     kind: 'archive',
-    organizationId: 'userevidence',
+    organizationId: 'westwind',
     url: 'http://127.0.0.1:9/',
     tokenEnv: 'NO_TOKEN',
   };
@@ -604,13 +603,13 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
   try {
     const destination: ArchiveDestination = {
       kind: 'archive',
-      organizationId: 'userevidence',
+      organizationId: 'westwind',
       url: server.url.href,
       tokenEnv: 'ARCHIVE_R3_TEST_TOKEN',
     };
     const identity = destinationIdentity(destination);
     const sourceId = await local.sourceId();
-    const ours = (sessionId: string) => ({ ...snapshot('userevidence', sessionId), sourceId });
+    const ours = (sessionId: string) => ({ ...snapshot('westwind', sessionId), sourceId });
     const send = async (s: ReturnType<typeof ours>) => remote.capture(s, { previousDigest: null });
     // R2: a leaked copy whose session is deleted here while the destination refuses deletes.
     const gone = await local.capture(ours('gone'));
@@ -618,7 +617,7 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
     await local.delivered(gone.id, identity, gone.digest);
     // R3: a copy the destination holds with no local row and no receipt, and another Archive's.
     await send(ours('lost'));
-    const foreign = { ...snapshot('userevidence', 'foreign'), sourceId: Bun.randomUUIDv7() };
+    const foreign = { ...snapshot('westwind', 'foreign'), sourceId: Bun.randomUUIDv7() };
     await send(foreign);
     // cleanup: leaked keeps a whole copy its valid plan sends there whole and unredacted.
     const whole = await local.capture(ours('whole'));
@@ -634,7 +633,7 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
           key: 'k',
           by: 'test',
           proposal: {
-            parts: [{ from: 0, to: 0, organizations: ['userevidence'] }],
+            parts: [{ from: 0, to: 0, organizations: ['westwind'] }],
             prune: [],
             redactions: [],
             rationale: '',
@@ -644,7 +643,7 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
       )
       .catch(() => undefined);
     // The plan needs evidence; a person's decision stands in for it here.
-    await local.tag(whole.id, { add: ['route:userevidence'] });
+    await local.tag(whole.id, { add: ['route:westwind'] });
     const planned = await local.recordPlan(
       {
         archiveId: whole.id,
@@ -653,7 +652,7 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
         key: 'k',
         by: 'test',
         proposal: {
-          parts: [{ from: 0, to: 0, organizations: ['userevidence'] }],
+          parts: [{ from: 0, to: 0, organizations: ['westwind'] }],
           prune: [],
           redactions: [],
           rationale: '',
@@ -689,7 +688,7 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
 
 test('R3 through Kingdom: a listed copy this Archive knows is deleted; one it can’t attribute is left alone', async () => {
   const local = await freshStore();
-  const { id: deleted } = await local.capture(snapshot('userevidence', 'deleted-locally'));
+  const { id: deleted } = await local.capture(snapshot('westwind', 'deleted-locally'));
   await local.delete(deleted);
   const stranger = 'f'.repeat(64);
   const directory = mkdtempSync(join(tmpdir(), 'archive-kingdom-reconcile-'));
@@ -697,7 +696,7 @@ test('R3 through Kingdom: a listed copy this Archive knows is deleted; one it ca
   const integrationId = Bun.randomUUIDv7();
   const resourceId = Bun.randomUUIDv7();
   const kingdom = signetKingdom({
-    libraries: [{ integrationId, resourceId, name: 'UE Archive' }],
+    libraries: [{ integrationId, resourceId, name: 'westwind Archive' }],
     execute: (body) =>
       body.operation === 'documents.read'
         ? { documents: [{ id: deleted }, { id: stranger }] }
@@ -706,7 +705,7 @@ test('R3 through Kingdom: a listed copy this Archive knows is deleted; one it ca
   try {
     const destination: ArchiveDestination = {
       kind: 'kingdom',
-      organizationId: 'userevidence',
+      organizationId: 'westwind',
       url: kingdom.origin,
       credentialFile: await kingdom.hold(directory),
       integrationId,
@@ -728,31 +727,35 @@ test('cleanup off (the default) deletes nothing at a destination; a per-organiza
   process.env.ARCHIVE_CLEANUP_TEST_TOKEN = token;
   const server = Bun.serve({ port: 0, fetch: createArchiveHandler(remote, token) });
   try {
-    const ue: ArchiveDestination = {
+    const westwind: ArchiveDestination = {
       kind: 'archive',
-      organizationId: 'userevidence',
+      organizationId: 'westwind',
       url: server.url.href,
       tokenEnv: 'ARCHIVE_CLEANUP_TEST_TOKEN',
     };
     const inixiative: ArchiveDestination = {
-      ...ue,
+      ...westwind,
       organizationId: 'inixiative',
       url: `${server.url.href}ini/`,
     };
     const leak = async (sessionId: string, destination: ArchiveDestination) => {
-      const { id, digest } = await local.capture(snapshot('userevidence', sessionId));
+      const { id, digest } = await local.capture(snapshot('westwind', sessionId));
       await remote.capture((await local.read(id))!.snapshot, { previousDigest: null });
       await local.delivered(id, destinationIdentity(destination), digest);
       return id;
     };
-    const ueCopy = await leak('ue-copy', ue);
+    const westwindCopy = await leak('westwind-copy', westwind);
     const iniCopy = await leak('ini-copy', inixiative);
-    const off = { ...routing([ue, inixiative]), publish: 'off' as const, cleanup: 'off' as const };
+    const off = {
+      ...routing([westwind, inixiative]),
+      publish: 'off' as const,
+      cleanup: 'off' as const,
+    };
     expect(await syncArchives(local, off)).toEqual([]);
     expect(await remote.list({ exempt: 'include' })).toHaveLength(2);
-    // userevidence leaked; inixiative stays off.
-    const results = await syncArchives(local, { ...off, cleanupFor: { userevidence: 'leaked' } });
-    expect(results.map((r) => [r.id, r.status])).toEqual([[ueCopy, 'deleted']]);
+    // westwind leaked; inixiative stays off.
+    const results = await syncArchives(local, { ...off, cleanupFor: { westwind: 'leaked' } });
+    expect(results.map((r) => [r.id, r.status])).toEqual([[westwindCopy, 'deleted']]);
     expect(await local.receipt(iniCopy, destinationIdentity(inixiative))).not.toBeNull();
   } finally {
     server.stop(true);
@@ -768,7 +771,7 @@ test('G1, G2: a whole copy its plan keeps survives later captures; a copy unlike
   try {
     const destination: ArchiveDestination = {
       kind: 'archive',
-      organizationId: 'userevidence',
+      organizationId: 'westwind',
       url: server.url.href,
       tokenEnv: 'ARCHIVE_G_TEST_TOKEN',
     };
@@ -776,11 +779,11 @@ test('G1, G2: a whole copy its plan keeps survives later captures; a copy unlike
     const r = { ...routing([destination]), publish: 'off' as const };
     const sourceId = await local.sourceId();
     const leaked = async (sessionId: string) => {
-      const s = { ...snapshot('userevidence', sessionId), sourceId };
+      const s = { ...snapshot('westwind', sessionId), sourceId };
       const { id, digest } = await local.capture(s);
       await remote.capture(s, { previousDigest: null });
       await local.delivered(id, identity, digest);
-      await local.tag(id, { add: ['route:userevidence'] });
+      await local.tag(id, { add: ['route:westwind'] });
       return { id, s };
     };
     const planWhole = async (id: string) => {
@@ -797,7 +800,7 @@ test('G1, G2: a whole copy its plan keeps survives later captures; a copy unlike
               {
                 from: input.entries[0]?.index ?? 0,
                 to: input.total - 1,
-                organizations: ['userevidence'],
+                organizations: ['westwind'],
                 continues: Boolean(input.prior),
               },
             ],
@@ -812,7 +815,7 @@ test('G1, G2: a whole copy its plan keeps survives later captures; a copy unlike
     };
     const held = async () =>
       (await remote.list({ exempt: 'include' })).map((a) => a.sessionId).sort();
-    // G1: the plan sends the whole session to UE; the copy stays through a later capture.
+    // G1: the plan sends the whole session to westwind; the copy stays through a later capture.
     const kept = await leaked('kept');
     await planWhole(kept.id);
     await syncArchives(local, r);
@@ -835,10 +838,10 @@ test('G1, G2: a whole copy its plan keeps survives later captures; a copy unlike
     // G2: the destination's copy is not the revision the plan reviewed (here it was sent with
     // tool activity this Archive no longer keeps): it goes.
     const tools = {
-      ...snapshot('userevidence', 'with-tools'),
+      ...snapshot('westwind', 'with-tools'),
       sourceId,
       entries: [
-        ...snapshot('userevidence', 'with-tools').entries,
+        ...snapshot('westwind', 'with-tools').entries,
         {
           id: 'call',
           kind: 'tool-call' as const,
@@ -858,7 +861,7 @@ test('G1, G2: a whole copy its plan keeps survives later captures; a copy unlike
     const withTools = await local.capture(tools);
     await remote.capture(tools, { previousDigest: null });
     await local.delivered(withTools.id, identity, withTools.digest);
-    await local.tag(withTools.id, { add: ['route:userevidence'] });
+    await local.tag(withTools.id, { add: ['route:westwind'] });
     await planWhole(withTools.id);
     expect((await syncArchives(local, r)).map((x) => [x.id, x.status])).toEqual([
       [withTools.id, 'deleted'],

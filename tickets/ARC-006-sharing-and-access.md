@@ -21,4 +21,4 @@ Give users clear control over what enters the work Archive and give the team man
 
 ## Questions to resolve
 
-What sharing choices and access distinctions are necessary for the initial UserEvidence deployment?
+What sharing choices and access distinctions are necessary for the initial deployment?

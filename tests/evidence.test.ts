@@ -19,16 +19,16 @@ const map = {
     { projectId: 'inixiative', roots: ['/w'], repositories: [] },
     { projectId: 'template', roots: ['/w/template'], repositories: ['inixiative/template'] },
     {
-      projectId: 'zealot',
-      roots: ['/z', '/private/tmp/zlt-review'],
-      repositories: ['userevidence/zealot'],
+      projectId: 'warehouse',
+      roots: ['/z', '/private/tmp/warehouse-review'],
+      repositories: ['westwind/warehouse'],
     },
   ],
 };
 const routing = {
   organizations: [
     { id: 'inixiative', projects: ['inixiative', 'template'] },
-    { id: 'userevidence', projects: ['zealot'] },
+    { id: 'westwind', projects: ['warehouse'] },
   ],
   destinations: [],
   publish: 'off' as const,
@@ -65,9 +65,9 @@ test('evidence counts writes and reads per project at the kept entry before them
     call('Read', { file_path: '/z/README.md' }),
     { kind: 'user', text: 'Port the commit' },
     call('Edit', { file_path: 'template/a.ts' }),
-    call('Bash', { command: 'gh pr create --repo userevidence/zealot --title x' }),
-    { kind: 'assistant', text: 'Done: https://github.com/userevidence/zealot/pull/9' },
-    call('Bash', { command: 'git -C /private/tmp/zlt-review commit -m x && ls /w' }),
+    call('Bash', { command: 'gh pr create --repo westwind/warehouse --title x' }),
+    { kind: 'assistant', text: 'Done: https://github.com/westwind/warehouse/pull/9' },
+    call('Bash', { command: 'git -C /private/tmp/warehouse-review commit -m x && ls /w' }),
     call('Write', { file_path: '/elsewhere/x' }),
   ]);
   const kept = new Set(['e1', 'e4']);
@@ -78,15 +78,15 @@ test('evidence counts writes and reads per project at the kept entry before them
     unattributedWrites: 1,
   });
   expect(evidence.anchors).toEqual([
-    { entryId: 'e1', reads: { zealot: 1 }, writes: { template: 1, zealot: 1 } },
-    { entryId: 'e4', writes: { zealot: 1 }, references: { 'userevidence/zealot': 1 } },
+    { entryId: 'e1', reads: { warehouse: 1 }, writes: { template: 1, warehouse: 1 } },
+    { entryId: 'e4', writes: { warehouse: 1 }, references: { 'westwind/warehouse': 1 } },
   ]);
   expect(evidenceByOrganization(evidence, routing, map, new Set(['e4']))).toEqual({
-    userevidence: { writes: 1, reads: 0, references: 1 },
+    westwind: { writes: 1, reads: 0, references: 1 },
   });
   expect([...evidencedOrganizations(evidence, routing, map, new Set(['e4']))].sort()).toEqual([
     'inixiative',
-    'userevidence',
+    'westwind',
   ]);
   // Without a working directory the project's first root stands in.
   expect(sessionEvidence(session, kept, map).cwd).toBe('/w');
@@ -96,7 +96,7 @@ test('evidence is computed at ingest before the strip, kept off the snapshot, an
   const store = await freshStore();
   await store.updateSettings({ captureToolCallsAndResults: false });
   const session = snapshot([
-    { kind: 'user', text: 'Fix zealot' },
+    { kind: 'user', text: 'Fix warehouse' },
     call('Edit', { file_path: '/z/a.ts' }),
     { kind: 'tool-result', text: 'ok' },
     { kind: 'assistant', text: 'Fixed' },
@@ -111,8 +111,8 @@ test('evidence is computed at ingest before the strip, kept off the snapshot, an
   expect(again.changed).toBe(false);
   row = await store.db.archive.findUniqueOrThrow({ where: { id } });
   expect(row.evidence).toMatchObject({
-    startProjectId: 'zealot',
-    anchors: [{ entryId: 'e0', writes: { zealot: 1 } }],
+    startProjectId: 'warehouse',
+    anchors: [{ entryId: 'e0', writes: { warehouse: 1 } }],
   });
   expect((await store.head(id))?.evidenceKey).toBe(row.evidenceKey);
   const stored = (await store.read(id))!.snapshot;
@@ -309,7 +309,7 @@ test('a session no writer can send again gets evidence from its stored snapshot,
   // Captured before the host sent a map, and its transcript is gone since.
   const session = snapshot(
     [
-      { kind: 'user', text: 'Review https://github.com/userevidence/zealot/pull/12 please' },
+      { kind: 'user', text: 'Review https://github.com/westwind/warehouse/pull/12 please' },
       call('Edit', { file_path: '/z/a.ts' }),
       { kind: 'tool-result', text: 'ok' },
       { kind: 'assistant', text: 'Reviewed' },
@@ -342,14 +342,14 @@ test('a session no writer can send again gets evidence from its stored snapshot,
   // What the stored copy still shows: the project it started in and the link, never the edit.
   expect(row.evidence).toMatchObject({
     startProjectId: 'template',
-    anchors: [{ entryId: 'e0', references: { 'userevidence/zealot': 1 } }],
+    anchors: [{ entryId: 'e0', references: { 'westwind/warehouse': 1 } }],
   });
   expect(JSON.stringify(row.evidence)).not.toContain('writes');
   expect(row.evidenceKey).toBe(`stored:${projectMapKey(map)}`);
   expect(await due(id)).toBe('evidence');
   expect(await due(childId)).not.toBeNull();
   expect(evidenceByOrganization(row.evidence as SessionEvidence, routing, map)).toMatchObject({
-    userevidence: { references: 1 },
+    westwind: { references: 1 },
   });
 
   // Filling again changes nothing.
@@ -362,6 +362,6 @@ test('a session no writer can send again gets evidence from its stored snapshot,
   await store.capture(session, { cwd: '/w/template' });
   row = await store.db.archive.findUniqueOrThrow({ where: { id } });
   expect(row.evidenceKey).toBe(projectMapKey(map));
-  expect(row.evidence).toMatchObject({ anchors: [{ entryId: 'e0', writes: { zealot: 1 } }] });
+  expect(row.evidence).toMatchObject({ anchors: [{ entryId: 'e0', writes: { warehouse: 1 } }] });
   expect(await due(id)).toBe('evidence');
 });
