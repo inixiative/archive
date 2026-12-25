@@ -6,8 +6,8 @@
       "name": "@inixiative/archive",
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
-        "@inixiative/agent-session": "^0.34.0",
-        "@inixiative/signet": "^0.38.2",
+        "@inixiative/agent-session": "^0.35.0",
+        "@inixiative/signet": "^0.38.3",
         "@prisma/client": "^6.6.0",
         "js-tiktoken": "1.0.21",
         "prisma": "^6.6.0",
@@ -97,11 +97,11 @@
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
-    "@inixiative/agent-session": ["@inixiative/agent-session@0.34.0", "", { "dependencies": { "@inixiative/json-rules": "^4.16.4", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.5", "zod": "4.6.7" } }, "sha512-nEDSqDYnURMz6VtjTm4D77rr/6Q6TBOarL8aozZLPadp0vle1z/jQ1Ryj9VJDpntITc7NNEWpXefp7MUWXlzhg=="],
+    "@inixiative/agent-session": ["@inixiative/agent-session@0.35.0", "", { "dependencies": { "@inixiative/json-rules": "^4.16.4", "@inixiative/secret-scratch": "^0.1.0", "@muse-code/sdk": "1.5.5", "zod": "4.6.7" } }, "sha512-p5aiWQvWHDk+dd23QhNw38c2bhhiQPXxybOGMRc3znWIlQlvJIaATNbVQMtw4G+XIWMKc4ER7H1BuEPhhAKncQ=="],
 
     "@inixiative/config": ["@inixiative/config@0.5.338", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-5xVsTErsi5VNTew1t64iRH3c4+m9wmtlehPswL4WDBe7tAgokp+FVb/BQLvTzMhyls4ICgf+/eSAx0ZBh5KOWQ=="],
 
-    "@inixiative/field-map": ["@inixiative/field-map@0.3.0", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-9wFw1dNYgFIgbIRsGz4Mts/g37kOnas9otK7+ofpiC5Zkv2W4QHGZH5E7oXhx4Iwu56gYwjcxqHN2zCPdQgPog=="],
+    "@inixiative/field-map": ["@inixiative/field-map@0.4.1", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-zSCmunl6X3dmwcIKgLTv3P1VybOHdNfQzSmUHPjUFdm7aSIIo47+Bnbag+fnvJNebYfcORYxPz+swxW+VqHvwg=="],
 
     "@inixiative/globals": ["@inixiative/globals@0.1.0", "", {}, "sha512-gTqS/6Wqw2hYDxtQ2aTZboaM0/g6OcnUxpMnyU7nnjTsZqgWxIx7moVNYmHyYdq0GrpP7APgR0ErmQAG0bJsdg=="],
 
@@ -109,7 +109,7 @@
 
     "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
 
-    "@inixiative/signet": ["@inixiative/signet@0.38.2", "", { "dependencies": { "@inixiative/field-map": "^0.3.0", "jose": "^6.3.1" }, "peerDependencies": { "@inixiative/json-rules": "^4.15.3", "zod": "^4.3.6" } }, "sha512-kQGFPwDNF8eeJnW6tRu2lNTO7K5g5OgQBiy81ZZvYrmSFP1b8ZXSsGAlG+wrYT4nE40MYHvp8r2cHI407ihLfg=="],
+    "@inixiative/signet": ["@inixiative/signet@0.38.3", "", { "dependencies": { "@inixiative/field-map": "^0.4.1", "jose": "^6.3.1" }, "peerDependencies": { "@inixiative/json-rules": "^4.15.3", "zod": "^4.3.6" } }, "sha512-Uo13mDfBRtWAE0RG3WkkLVZ1G6oJLU3KkqKpyrkBd30h71kfgVCnaLwADhlOxV+S4SJ8QiITGt2llRPO4Bn78Q=="],
 
     "@muse-code/sdk": ["@muse-code/sdk@1.5.5", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-NLi5Cf3sI//yxVWNaxdulez5yGKJLEq0IN0rvJd8JPKZMuGMGK4i8SQg2V3/4j4UD4QODOcPbnJtuoK1CUdhGw=="],
 
@@ -228,8 +228,6 @@
     "undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
     "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
-
-    "@inixiative/json-rules/@inixiative/field-map": ["@inixiative/field-map@0.4.1", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-zSCmunl6X3dmwcIKgLTv3P1VybOHdNfQzSmUHPjUFdm7aSIIo47+Bnbag+fnvJNebYfcORYxPz+swxW+VqHvwg=="],
 
     "nypm/citty": ["citty@0.2.2", "", {}, "sha512-+6vJA3L98yv+IdfKGZHBNiGW5KHn22e/JwID0Strsz8h4S/csAu/OuICwxrg44k5MRiZHWIo8XXuJgQTriRP4w=="],
 
