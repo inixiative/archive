@@ -1004,6 +1004,9 @@ test('B1: sensitive personal decisions survive a rebuild and every later delta; 
       { from: 2, to: 3, organizations: ['westwind'] },
     ]),
   ).toMatchObject({ status: 'valid' });
+  expect((await store.routingInput(id, routing, 'B')).prior?.sensitive).toEqual([
+    { from: 0, to: 1 },
+  ]);
   // B rebuilds and tries to send everything to westwind: held; A stands.
   expect(await record('B', [{ from: 0, to: 3, organizations: ['westwind'] }])).toMatchObject({
     status: 'held',
@@ -1336,6 +1339,7 @@ test('a part held for a bad redaction stays personal through a rebuild until a p
   expect((await store.routingPlans({ limit: 5 })).map((p) => p.archiveId)).toContain(id);
   // Once a person has reviewed it, a later plan may route it.
   await store.reviewPlan(id);
+  expect((await store.routingInput(id, routing, 'C')).prior?.sensitive ?? []).toEqual([]);
   expect(await record('C', plan([{ from: 0, to: 1, organizations: ['westwind'] }]))).toMatchObject({
     status: 'valid',
   });
@@ -1856,4 +1860,59 @@ test('an inserted interruption inside a planned range requires a new check, even
   await planSession(archive, retry.model, id);
   expect(retry.seen.join(' ')).toContain('private interruption');
   expect(retry.checkContexts.length).toBeGreaterThan(0);
+});
+
+test('a rebuild shows the effective hold at its current positions and can route adjacent work', async () => {
+  const { store, archive } = await setup();
+  const s = session('boundaries', [
+    { kind: 'user', text: 'Keep this under review' },
+    call({ file_path: '/z/a.ts' }),
+    { kind: 'assistant', text: 'Held answer' },
+    { kind: 'user', text: 'Update the docs' },
+    call({ file_path: '/z/b.ts' }),
+    { kind: 'assistant', text: 'Docs updated' },
+  ]);
+  const { id } = await store.capture(s, { cwd: '/z' });
+  const both = scripted(
+    [
+      plan([
+        { from: 0, to: 1, organizations: ['westwind'] },
+        { from: 2, to: 3, organizations: ['westwind'] },
+      ]),
+    ],
+    ['not json'],
+  );
+  expect((await planSession(archive, both.model, id)).status).toBe('valid');
+  s.entries.unshift({
+    kind: 'user',
+    text: 'Recovered instruction',
+    id: 'recovered',
+    timestamp: 0,
+    sourceRef: 'line:42',
+  });
+  await store.capture(s, { cwd: '/z' });
+  const crossed = scripted([plan([{ from: 0, to: 4, organizations: ['westwind'] }])]);
+  const refused = await planSession(archive, crossed.model, id);
+  expect(refused.status).toBe('held');
+  expect(refused.input?.prior?.sensitive).toEqual([{ from: 1, to: 2 }]);
+  expect(crossed.seen[0]).toContain('E1–E2');
+  expect(crossed.seen[0]).toContain('Split work around those entries');
+  const split = scripted([
+    plan([
+      { from: 0, to: 2, organizations: ['personal'] },
+      { from: 3, to: 4, organizations: ['westwind'] },
+    ]),
+  ]);
+  expect((await planSession(archive, split.model, id)).status).toBe('valid');
+  const stored = storedPlanSchema.parse(
+    (await store.db.routingPlan.findUniqueOrThrow({ where: { archiveId: id } })).plan,
+  );
+  expect(stored.heldForReview).toEqual(['boundaries-0', 'boundaries-2']);
+  expect(stored.sensitive).toEqual([]);
+  const routed = await store.list({ exempt: 'include', parts: 'only' });
+  expect(routed).toHaveLength(1);
+  expect((await store.read(routed[0]!.id))!.snapshot.entries.map((e) => e.text)).toEqual([
+    'Update the docs',
+    'Docs updated',
+  ]);
 });

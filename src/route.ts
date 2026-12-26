@@ -264,6 +264,10 @@ export function renderRoutingInput(input: RoutingInput) {
       );
     if (sensitive.length)
       lines.push(`sensitive personal: ${sensitive.map((s) => `E${s.from}–E${s.to}`).join(', ')}`);
+    if (sensitive.some((range) => range.to >= (input.entries[0]?.index ?? input.total)))
+      lines.push(
+        'Existing privacy holds overlap this window. Split work around those entries. Keep them personal without marking them permanently sensitive solely because of a hold.',
+      );
     if (redactions.length)
       lines.push(`redacted: ${redactions.map((r) => `E${r.entry} (${r.reason})`).join(', ')}`);
   }
@@ -984,7 +988,7 @@ export async function planSession(
       .map((tag) => tag.slice(ROUTE_TAG_PREFIX.length))
       .filter((o) => input.organizations.some((known) => known.id === o)),
   );
-  if (!input.prior && !reach.size && !input.personalScope)
+  if (input.entries[0]?.index === 0 && !reach.size && !input.personalScope)
     return {
       ...(await archive.recordPlan({
         ...base,
