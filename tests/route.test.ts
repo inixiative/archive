@@ -1830,3 +1830,30 @@ test('private hosting sends only validated personal parts under a matching user 
     rmSync(directory, { recursive: true, force: true });
   }
 }, 60000);
+
+test('an inserted interruption inside a planned range requires a new check, even after a failed rebuild', async () => {
+  const { store, archive } = await setup({ personalSpans: 'redact' });
+  const first = session('inside', [
+    { kind: 'user', text: 'make a panel' },
+    call({ file_path: '/z/a.ts' }),
+    { kind: 'assistant', text: 'panel made' },
+  ]);
+  const { id } = await store.capture(first, { cwd: '/z' });
+  const original = scripted([plan([{ from: 0, to: 1, organizations: ['westwind'] }])]);
+  expect((await planSession(archive, original.model, id)).status).toBe('valid');
+  first.entries.splice(1, 0, {
+    id: 'recovered',
+    sourceRef: 'line:42',
+    timestamp: 1,
+    kind: 'user',
+    text: 'private interruption',
+  });
+  await store.capture(first, { cwd: '/z' });
+  const unavailable = scripted([new Error('busy')]);
+  expect((await planSession(archive, unavailable.model, id)).status).toBe('held');
+  expect(unavailable.seen.join(' ')).toContain('private interruption');
+  const retry = scripted([plan([{ from: 0, to: 2, organizations: ['westwind'] }])]);
+  await planSession(archive, retry.model, id);
+  expect(retry.seen.join(' ')).toContain('private interruption');
+  expect(retry.checkContexts.length).toBeGreaterThan(0);
+});

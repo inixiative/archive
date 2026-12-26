@@ -357,7 +357,7 @@ export class ArchiveStore {
         // A session deleted here stays deleted while its transcript is unchanged, however a
         // collector tags it; the tombstone takes the writer's digest so `head` matches it.
         const transcript =
-          incoming.source === 'antigravity' &&
+          (incoming.source === 'antigravity' || incoming.source === 'claude-code') &&
           !incoming.lineage &&
           options.cwd &&
           options.nativeTranscriptDigest
@@ -423,6 +423,29 @@ export class ArchiveStore {
           summary: summarize(snapshot, settings) as Prisma.InputJsonValue,
           ...evidenceFields(evidenceOf(snapshot)),
         };
+        // A previously approved range cannot authorize text inserted between its endpoints.
+        if (
+          old &&
+          (await tx.routingPlan.findUnique({
+            where: { archiveId: id },
+            select: { archiveId: true },
+          }))
+        ) {
+          const previous = await tx.revision.findUniqueOrThrow({
+            where: { archiveId_revision: { archiveId: id, revision: old.revision } },
+            select: { snapshot: true },
+          });
+          const before = (previous.snapshot as unknown as ArchiveSnapshot).entries;
+          const edited = before.some((entry, index) => {
+            const next = snapshot.entries[index];
+            return next?.id !== entry.id || next.kind !== entry.kind || next.text !== entry.text;
+          });
+          if (edited)
+            await tx.routingPlan.update({
+              where: { archiveId: id },
+              data: { rebuild: { edited: true }, due: 'new entries' },
+            });
+        }
         await writeRevision(tx, id, snapshot, fields, old?.revision);
         if (owed.length)
           await tx.receipt.createMany({
@@ -1974,13 +1997,19 @@ export class ArchiveStore {
       .filter((e) => e.added && e.tag.startsWith(ROUTE_TAG_PREFIX))
       .map((e) => e.tag)
       .sort();
+    const stored = row.routingPlan?.rebuild as
+      | { key?: string; plan?: unknown; edited?: boolean }
+      | null
+      | undefined;
+    const edited = stored?.edited === true;
     const recharter = Boolean(governing && key && row.routingPlan && row.routingPlan.key !== key);
     // A person's decision mid-rebuild applies to the governing plan at once (a re-apply under its
     // own key); the rebuild goes on afterwards.
     const deferred =
-      recharter && JSON.stringify(row.routingPlan?.overrides ?? []) !== JSON.stringify(decided);
-    const rebuilding = recharter && !deferred;
-    const stored = row.routingPlan?.rebuild as { key?: string; plan?: unknown } | null | undefined;
+      !edited &&
+      recharter &&
+      JSON.stringify(row.routingPlan?.overrides ?? []) !== JSON.stringify(decided);
+    const rebuilding = edited || (recharter && !deferred);
     const plan = rebuilding
       ? stored?.key === key && stored?.plan
         ? storedPlanSchema.parse(stored.plan)
@@ -2094,6 +2123,7 @@ export class ArchiveStore {
       parentIssue,
       parent,
       governing,
+      edited,
       rebuilding,
       deferred,
       parentArchiveId:
@@ -2268,7 +2298,7 @@ export class ArchiveStore {
           reviewedAt: null,
           due: null,
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
-          rebuild: Prisma.DbNull,
+          rebuild: context.edited ? { edited: true } : Prisma.DbNull,
         };
         const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
           tx.routingPlan.upsert({
@@ -2342,7 +2372,11 @@ export class ArchiveStore {
         tx.routingPlan.update({
           where: { archiveId: body.archiveId },
           data: {
-            rebuild: { key: body.key, plan: result.plan } as Prisma.InputJsonValue,
+            rebuild: {
+              key: body.key,
+              plan: result.plan,
+              ...(context.edited ? { edited: true } : {}),
+            } as Prisma.InputJsonValue,
             due: 'charter',
           },
         }),

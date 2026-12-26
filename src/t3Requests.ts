@@ -1,36 +1,39 @@
 import { Database } from 'bun:sqlite';
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { typedPrompt } from './import';
+import { join, resolve } from 'node:path';
+import { type QueuedPrompt, typedPrompt } from './import';
 import {
   type ArchiveEntry,
   type ArchiveSnapshot,
   archiveEntrySchema,
+  archiveSnapshotSchema,
   transcriptDigest,
 } from './index';
 
-type Message = { text: string; human: number };
+type Message = { text: string; human: number; relay: number };
 
-function fetchMessages(file: string, sessionId: string) {
+function fetchMessages(file: string, sessionId: string, provider: string) {
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return [];
   const db = new Database(file, { readonly: true });
   try {
     db.run('PRAGMA trusted_schema=OFF');
     return db
-      .query<Message, [string]>(`
+      .query<Message, [string, string]>(`
       SELECT json_extract(m.payload_json, '$.text') AS text,
              json_extract(m.payload_json, '$.createdBy') = 'user'
-             AND json_extract(m.payload_json, '$.creationSource') = 'web' AS human
+             AND json_extract(m.payload_json, '$.creationSource') = 'web' AS human,
+             json_extract(m.payload_json, '$.createdBy') = 'agent'
+             AND json_extract(m.payload_json, '$.creationSource') = 'server' AS relay
       FROM orchestration_v2_projection_provider_threads p
       CROSS JOIN orchestration_v2_projection_runs r
         ON r.provider_thread_id = p.provider_thread_id AND r.thread_id = p.thread_id
       CROSS JOIN orchestration_v2_projection_messages m
         ON m.run_id = r.run_id AND m.thread_id = r.thread_id
-      WHERE p.provider = 'antigravity' AND m.role = 'user'
+      WHERE p.provider = ? AND m.role = 'user'
         AND json_extract(p.payload_json, '$.nativeThreadRef.nativeId') = ?
     `)
-      .all(sessionId);
+      .all(provider, sessionId);
   } finally {
     db.close();
   }
@@ -58,14 +61,103 @@ function requestOf(entry: ArchiveEntry) {
   return request;
 }
 
+function matchesFor(home: string, sessionId: string, provider: string) {
+  try {
+    const rows = fetchMessages(join(home, '.t3/userdata/statev2.sqlite'), sessionId, provider);
+    return Map.groupBy(rows, (row) => row.text);
+  } catch {
+    // Missing or busy T3 metadata must leave native capture available.
+    return new Map<string, Message[]>();
+  }
+}
+
+function reviewOf(text: string) {
+  const match =
+    /^Delegated task \S+ \(([^\n]+)\) in child thread \S+ \[completed\]:\s*([\s\S]+)$/.exec(text);
+  if (!match || !match[1] || !match[2]?.trim()) return;
+  if (!/\b(review\w*|re-?check\w*|adversarial\w*|dedupe|subtractor|cutouts?)\b/i.test(match[1]))
+    return;
+  return `Internal review — ${match[1]}\n${match[2].trim()}`;
+}
+
+function markReview(entry: ArchiveEntry, text: string) {
+  entry.kind = 'event';
+  entry.sourceRef += ':t3-review';
+  entry.text = text;
+}
+
+function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: QueuedPrompt[]) {
+  if (!queued.length) return;
+  const native = transcriptDigest(snapshot);
+  const matches = matchesFor(home, snapshot.sessionId, 'claudeAgent');
+  const existing = new Set(
+    snapshot.entries.filter((e) => e.kind === 'user' || e.kind === 'event').map((e) => e.text),
+  );
+  const candidates = Map.groupBy(queued, (q) => q.entry.text);
+  let retitle = false;
+  for (const candidate of queued) {
+    if (!candidate.direct) continue;
+    const entry = snapshot.entries[candidate.position];
+    if (!entry || entry.id !== candidate.entry.id) continue;
+    const rows = matches.get(entry.text);
+    const review = reviewOf(entry.text);
+    if (!review || (rows?.length === 1 && rows[0]?.human === 1)) continue;
+    entry.kind = 'event';
+    entry.text = review;
+    retitle = true;
+    if (
+      rows?.length === 1 &&
+      rows[0]?.relay === 1 &&
+      candidates.get(candidate.entry.text)?.length === 1
+    )
+      markReview(entry, review);
+  }
+  const recovered = new Map<number, ArchiveEntry[]>();
+  for (const { position, entry, direct } of queued) {
+    if (direct) continue;
+    const text = entry.text;
+    if (existing.has(text) || candidates.get(text)?.length !== 1) continue;
+    const rows = matches.get(text);
+    if (rows?.length !== 1) continue;
+    const review = reviewOf(text);
+    if (rows[0]?.human === 1 && typedPrompt(text)) entry.kind = 'user';
+    else if (review && rows[0]?.relay === 1) markReview(entry, review);
+    else continue;
+    const group = recovered.get(position) ?? [];
+    group.push(entry);
+    recovered.set(position, group);
+  }
+  if (recovered.size) {
+    const entries: ArchiveEntry[] = [];
+    for (const [index, entry] of snapshot.entries.entries()) {
+      entries.push(...(recovered.get(index) ?? []), entry);
+    }
+    entries.push(...(recovered.get(snapshot.entries.length) ?? []));
+    if (archiveSnapshotSchema.safeParse({ ...snapshot, entries }).success)
+      snapshot.entries = entries;
+    else recovered.clear();
+  }
+  if (retitle || recovered.size) {
+    const first = snapshot.entries.find((e) => e.kind === 'user');
+    snapshot.title = first
+      ? typedPrompt(first.text)?.slice(0, 160) || snapshot.sessionId
+      : snapshot.sessionId;
+  }
+  return native;
+}
+
 /** T3 gives agents and people the same envelope. Only the local run can identify its author. */
 export function attributeT3Requests(
   snapshot: ArchiveSnapshot,
   directory: string,
   home = homedir(),
+  queued: QueuedPrompt[] = [],
 ) {
-  if (snapshot.source !== 'antigravity' || snapshot.lineage) return;
+  if (snapshot.lineage) return;
   const history = resolve(directory);
+  if (snapshot.source === 'claude-code' && history === join(home, '.claude/projects'))
+    return attributeClaude(snapshot, home, queued);
+  if (snapshot.source !== 'antigravity') return;
   if (history !== join(home, '.t3/userdata/providers/antigravity')) return;
   const nativeTranscriptDigest = transcriptDigest(snapshot);
   snapshot.title = snapshot.sessionId;
@@ -79,16 +171,13 @@ export function attributeT3Requests(
     candidates.set(request, candidates.has(request) ? null : entry);
   }
   if (!candidates.size) return nativeTranscriptDigest;
-  let messages: Message[] = [];
-  try {
-    messages = fetchMessages(join(dirname(dirname(history)), 'statev2.sqlite'), snapshot.sessionId);
-  } catch {
-    // T3 can be absent, busy, or on a different schema. Native capture still works.
-  }
-  const matches = Map.groupBy(messages, (message) => message.text);
+  const matches = matchesFor(home, snapshot.sessionId, 'antigravity');
   for (const [text, entry] of candidates) {
     const rows = matches.get(text);
-    if (!entry || rows?.length !== 1 || rows[0]?.human !== 1) continue;
+    if (!entry || rows?.length !== 1) continue;
+    const review = reviewOf(text);
+    if (rows[0]?.relay === 1 && review) markReview(entry, review);
+    if (rows[0]?.human !== 1) continue;
     entry.kind = 'user';
     entry.text = text;
   }
