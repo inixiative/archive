@@ -79,6 +79,21 @@ function fakeRunner(
   return { calls, run };
 }
 
+test('many projects sharing several histories need one collector per project and history', () => {
+  const collectors = Array.from({ length: 6 }, (_, history) =>
+    Array.from({ length: 20 }, (_, project) => ({
+      name: `antigravity-${history}.project-${project}`,
+      source: 'antigravity',
+      directory: `/history/${history}`,
+      projectId: `project-${project}`,
+      projectRoots: [`/work/${project}`],
+    })),
+  ).flat();
+  const groups = collectionGroups(agentsConfigSchema.parse({ collectors }));
+  expect(groups).toHaveLength(6);
+  expect(groups.every((group) => group.peers.length === 20)).toBe(true);
+});
+
 test('agents schema requires slug names, absolute paths and unique collectors', () => {
   expect(agentsConfigSchema.safeParse(config).success).toBe(true);
   expect(

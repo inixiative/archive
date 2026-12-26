@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BinaryWriter, WireType } from '@bufbuild/protobuf/wire';
@@ -28,10 +28,12 @@ function proto(...fields: [number, number | string | Uint8Array][]) {
 const root = '/work/project';
 const source = 'antigravity' as const;
 const options = { source, sourceId: crypto.randomUUID() };
-function fixture() {
+function fixture(...folders: string[]) {
   const directory = mkdtempSync(join(tmpdir(), 'archive-agy-'));
   const sessionId = crypto.randomUUID();
-  const file = join(directory, sessionId + '.db');
+  const history = join(directory, ...folders);
+  mkdirSync(history, { recursive: true });
+  const file = join(history, sessionId + '.db');
   const db = new Database(file);
   db.run('PRAGMA journal_mode=WAL');
   db.run('CREATE TABLE trajectory_meta(cascade_id TEXT)');
@@ -119,8 +121,8 @@ test('Antigravity rejects unknown formats, empty transcripts and a mismatched co
   }
 });
 
-test('Antigravity reads only committed WAL changes and routes through the matching project', async () => {
-  const f = fixture();
+test('T3 nested Antigravity histories route committed WAL changes once to the matching project', async () => {
+  const f = fixture(crypto.randomUUID(), 'antigravity-acp', 'conversations');
   const store = await freshStore();
   const cache: CollectorCache = new Map();
   const config = { source, projectId: 'project', projectRoots: [root], directory: f.directory };

@@ -21,7 +21,9 @@ Archive normalizes six `source` values into one `ArchiveSnapshot` schema (`schem
 | `foundry` | Native thread snapshots via `@inixiative/archive/remote` | Written directly over HTTP | `ArchiveClient.capture()` |
 | `chatgpt` | Desktop conversation reader JSON (`thread`, `page`, `turns`) | Explicit `--file` path | `import --source chatgpt` |
 
-For Antigravity CLI histories (`~/.gemini/antigravity-cli/conversations`), add a separate collector with `--directory` pointing at that path. Muse sessions always stay personal and never route to organizations.
+For Antigravity CLI, add a separate collector pointing at `~/.gemini/antigravity-cli/conversations`. For T3 Code’s Antigravity provider, point one at `~/.t3/userdata/providers/antigravity`. Archive searches the provider instances under that directory. T3 sessions written to the standard Claude Code and Codex histories use their existing collectors.
+
+Muse sessions always stay personal and never route to organizations.
 
 ## Quick start
 
@@ -89,6 +91,14 @@ archive agents add-collector \
 archive agents add-collector \
   --name antigravity.acme-api \
   --source antigravity \
+  --project-id acme-api \
+  --project-root ~/code/acme-api
+
+# Opt in to T3 Code's separate Antigravity history for the same project
+archive agents add-collector \
+  --name antigravity-t3.acme-api \
+  --source antigravity \
+  --directory ~/.t3/userdata/providers/antigravity \
   --project-id acme-api \
   --project-root ~/code/acme-api
 

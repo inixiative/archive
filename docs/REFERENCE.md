@@ -95,6 +95,7 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 - `archive route --backfill [--dry-run] [--limit N] [--no-sensitivity]`: Plans every unplanned session and prints what destinations currently hold against what the new plans publish.
 - `archive route plans [--all] [--limit 50]`: Lists plans awaiting review (held, redacted, or low-confidence unread plans), or all plans with `--all`.
 - `archive route review --id ARCHIVE_ID`: Marks a plan read in the review queue.
+- If the planner hits a provider rate limit, the session stays due for the next watch pass or manual run. Existing privacy decisions remain in force. Missing or unreadable sensitivity checks keep the affected parts local.
 - `archive route reset --id ARCHIVE_ID`: Clears a session's routing plan and its sticky decisions so it re-plans from scratch.
 - `archive personal-spans [hold|redact]`: Reads or sets handling of career, investor, and coworker spans found inside work parts (`hold` by default keeps the whole part personal for review; `redact` redacts the span and allows the part to publish).
 - `archive publish [on|off]`: Reads or sets the global outbound publishing switch (`off` by default).
@@ -136,6 +137,7 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 
 - Default history directory: `~/.gemini/antigravity/conversations` (`*.db` SQLite databases, up to 1 GB, opened read-only with `PRAGMA trusted_schema=OFF` and `immutable=1` when no `-wal` file exists).
 - For Antigravity CLI sessions, add a separate collector with `--directory ~/.gemini/antigravity-cli/conversations` and the same project roots.
+- For T3 Code, use a distinct collector name per project with `--source antigravity --directory ~/.t3/userdata/providers/antigravity`. The collector descends into each instance’s `antigravity-acp/conversations` directory. Reuse the project roots and worktree settings you want to capture. Each history has its own project matching and optional catch-all.
 - Reads committed visible user and assistant messages (including compacted history) and subagent launch markers (`spawn-<childUuid>`). Links subagents to their parent session via `lineage` (`parentSessionId`, `parentEntryId`, `rootSessionId`). A child without a matching launch marker in its parent stays local during routing.
 - Records model names from `gen_metadata` when available. Excludes reasoning, editor context, attachments, tool content, and legacy protobuf backup files (`coverage.completeness` is `partial`). A readable database still requires a matching workspace path to be collected.
 
