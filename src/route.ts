@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DecisionError } from '@inixiative/agent-session';
 import { z } from 'zod';
 import {
   alwaysPersonal,
@@ -20,6 +21,9 @@ import { PERSONAL_ONLY_REASONS, REDACTION_REASONS, type Redaction } from './part
 import { pool, type SuggestModel, type TokenUsage } from './suggest';
 
 export { PERSONAL };
+
+const rateLimited = (error: unknown) =>
+  error instanceof DecisionError && error.reason === 'rate-limited';
 /** The routing planner's model: Claude Sonnet 5.5 at low effort on the personal Claude login. */
 export const DEFAULT_ROUTE_MODEL = 'claude-sonnet-5-5';
 export const ROUTE_EFFORT = 'low';
@@ -1002,6 +1006,7 @@ export async function planSession(
     content = result.content;
     tokens = result.tokens;
   } catch (error) {
+    if (rateLimited(error)) throw error;
     const failure = `model: ${error instanceof Error ? error.message : String(error)}`.slice(
       0,
       500,
@@ -1099,7 +1104,9 @@ export async function runRouting(
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     sessions: [],
   };
+  let limited = false;
   await pool(due, options.concurrency ?? 2, async (item) => {
+    if (limited) return;
     {
       let result: Awaited<ReturnType<typeof planSession>>;
       try {
@@ -1114,6 +1121,7 @@ export async function runRouting(
           const more = result.input && result.input.through < result.input.total - 1;
           if (
             result.status !== 'valid' ||
+            limited ||
             !more ||
             options.dryRun ||
             window + 1 >= (options.windowsPerPass ?? 1)
@@ -1121,6 +1129,7 @@ export async function runRouting(
             break;
         }
       } catch (error) {
+        if (rateLimited(error)) limited = true;
         result = {
           status: 'held',
           issues: [error instanceof Error ? error.message : String(error)],
@@ -1228,6 +1237,7 @@ export async function runBackfill(
       `${report.planned}/${report.due} planned · ${report.valid} valid · ${report.held} held`,
     );
   };
+  let limited = false;
   const plan = async (archiveId: string, parentReach?: string[]) => {
     try {
       return await planSession(archive, model, archiveId, {
@@ -1236,6 +1246,7 @@ export async function runBackfill(
         ...(options.sensitivity === false ? { sensitivity: false } : {}),
       });
     } catch (error) {
+      if (rateLimited(error)) limited = true;
       return {
         status: 'held' as const,
         issues: [error instanceof Error ? error.message : String(error)],
@@ -1243,8 +1254,10 @@ export async function runBackfill(
     }
   };
   const each = (ids: string[], run: (id: string) => Promise<void>) =>
-    pool(ids, options.concurrency ?? 2, run);
-  for (let pass = 0; pass < 500; pass++) {
+    pool(ids, options.concurrency ?? 2, async (id) => {
+      if (!limited) await run(id);
+    });
+  for (let pass = 0; !limited && pass < 500; pass++) {
     const due = (
       await archive.routingDue({
         limit: options.limit ?? 100_000,

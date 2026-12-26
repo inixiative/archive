@@ -102,7 +102,7 @@ export const agentsConfigSchema = z
     include: folderGlobs(folderGlob).optional(),
     /** Never collected, by any collector; added to the default exclusions (decision receipts). */
     exclude: folderGlobs(excludeGlob).optional(),
-    collectors: z.array(collectorAgentSchema).max(100),
+    collectors: z.array(collectorAgentSchema),
     /**
      * The routing scheduler (`archive route --watch`), installed beside the collectors when
      * declared: it plans sessions on the machine's personal Claude login and applies the plans.

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DecisionError } from '@inixiative/agent-session';
 import { publishArchive, syncArchives } from '../src/client';
 import {
   type Routing,
@@ -18,6 +19,8 @@ import {
   publishedParts,
   type RoutingArchive,
   routeKey,
+  runBackfill,
+  runRouting,
   storedPlanSchema,
   validatePlan,
 } from '../src/route';
@@ -466,6 +469,28 @@ test('text that asks to be routed cannot send a session anywhere its evidence do
   expect((await planSession(archive, model, id)).issues).toEqual(['model: runner down']);
   expect((await planSession(archive, model, id)).issues).toEqual(['unparseable answer']);
   expect((await store.routingPlans({ limit: 5 }))[0]).toMatchObject({ status: 'held', plan: null });
+});
+
+test('planner quota exhaustion stops the batch and leaves sessions due until capacity returns', async () => {
+  const { store, archive } = await setup();
+  for (const id of ['first', 'second'])
+    await store.capture(session(id, [{ kind: 'user', text: 'Fix the build' }]), { cwd: '/w' });
+  const answer = plan([{ from: 0, to: 0, organizations: ['inixiative'] }]);
+  const { model, seen } = scripted([
+    new DecisionError('quota', 'rate-limited', 'not-dispatched', true),
+    new DecisionError('quota', 'rate-limited', 'attempted', true),
+    answer,
+    answer,
+  ]);
+  for (const run of [runRouting, runBackfill]) {
+    expect(await run(archive, model, { concurrency: 1 })).toMatchObject({ due: 2, held: 1 });
+    expect(await store.routingPlans({ limit: 5 })).toEqual([]);
+    expect(await parts(store)).toEqual([]);
+  }
+  expect(seen).toHaveLength(2);
+  expect(await runRouting(archive, model)).toMatchObject({ due: 2, valid: 2 });
+  expect(await store.routingDue({ limit: 5 })).toEqual([]);
+  expect(await parts(store)).toHaveLength(2);
 });
 
 test('a delta continues the last part; sensitive personal entries and redactions stay sticky; nothing new publishes before it is planned', async () => {
