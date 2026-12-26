@@ -13,7 +13,12 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { readAntigravity } from './antigravity';
 import { projectTags } from './evidence';
 import { cwdRunTags, exemptRun, temporaryRoots } from './exemption';
-import { claudeSessionId, EmptyTranscript, type TranscriptSource } from './import';
+import {
+  claudeSessionId,
+  EmptyTranscript,
+  type QueuedPrompt,
+  type TranscriptSource,
+} from './import';
 import { importTranscriptFile, museAncestors, transcriptAgentId } from './import-file';
 import {
   type ArchiveSnapshot,
@@ -737,9 +742,11 @@ export async function collectSessionsForPeers(
         continue;
       }
       if (meta.sessionId && (await claimed(meta.sessionId, meta))) continue;
+      const queued: QueuedPrompt[] = [];
       let snapshot: ReturnType<typeof importTranscriptFile>;
       try {
         snapshot = importTranscriptFile(file, {
+          queued,
           source: config.source,
           sourceId,
           projectId: config.projectId,
@@ -767,7 +774,12 @@ export async function collectSessionsForPeers(
       }
       if (snapshot.sessionId !== meta.sessionId && (await claimed(snapshot.sessionId, meta)))
         continue;
-      const nativeTranscriptDigest = attributeT3Requests(snapshot, group.directory);
+      const nativeTranscriptDigest = attributeT3Requests(
+        snapshot,
+        group.directory,
+        homedir(),
+        queued,
+      );
       const { cwd } = meta;
       if (!repositories.has(cwd)) repositories.set(cwd, git(cwd, 'remote', 'get-url', 'origin'));
       if (config.atlas && !graphs.has(cwd)) graphs.set(cwd, atlasGraph(cwd));

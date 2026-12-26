@@ -3,8 +3,13 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { typedPrompt } from '../src/import';
-import { type ArchiveSnapshot, archiveSnapshotSchema, snapshotDigest } from '../src/index';
+import { importTranscript, type QueuedPrompt, typedPrompt } from '../src/import';
+import {
+  type ArchiveSnapshot,
+  archiveSnapshotSchema,
+  snapshotDigest,
+  transcriptDigest,
+} from '../src/index';
 import { partSnapshot } from '../src/parts';
 import { ArchiveClient } from '../src/remote';
 import { createArchiveHandler } from '../src/server';
@@ -48,7 +53,14 @@ function fixture() {
     })),
   });
   function seed(
-    rows: { text: string; nativeId?: string; author?: string; origin?: string; thread?: string }[],
+    rows: {
+      text: string;
+      nativeId?: string;
+      author?: string;
+      origin?: string;
+      thread?: string;
+      provider?: string;
+    }[],
   ) {
     const db = new Database(file);
     try {
@@ -62,7 +74,7 @@ function fixture() {
       for (const [i, r] of rows.entries()) {
         db.run('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,1,?,?)', [
           i,
-          'antigravity',
+          r.provider ?? 'antigravity',
           JSON.stringify({ nativeThreadRef: { nativeId: r.nativeId ?? sessionId } }),
         ]);
         db.run('INSERT INTO orchestration_v2_projection_runs VALUES (?,1,?)', [i, i]);
@@ -247,4 +259,151 @@ test('local ingest keeps deletions across upgrades and attribution changes until
   expect((await capture('first', 'second')).changed).toBe(false);
   expect(await store.head(id)).toMatchObject({ deleted: true });
   expect((await capture('first', 'second', 'new work')).changed).toBe(true);
+});
+
+const report =
+  'Delegated task node:private (Review list query) in child thread thread:private [completed]:\nAPPROVE on abc1234';
+function claudeFixture() {
+  const { home, snapshot, seed, file } = fixture();
+  const { sourceId, sessionId } = snapshot();
+  const history = join(home, '.claude/projects');
+  const queuedRow = (prompt: string) => ({
+    type: 'attachment',
+    entrypoint: 't3-code',
+    attachment: { type: 'queued_command', commandMode: 'prompt', rowSource: 'local', prompt },
+  });
+  const human = (content: string) => ({
+    type: 'user',
+    entrypoint: 't3-code',
+    message: { content },
+  });
+  function read(lines: object[], directory = history, child = false) {
+    const queued: QueuedPrompt[] = [];
+    const raw = lines
+      .map((row, i) => JSON.stringify({ sessionId, uuid: 'id-' + i, timestamp: 100 + i, ...row }))
+      .join('\n');
+    const opts = {
+      source: 'claude-code' as const,
+      sourceId,
+      ...(child ? { agentId: 'child' } : {}),
+    };
+    const original = importTranscript(raw, opts);
+    const s = importTranscript(raw, { ...opts, queued });
+    const digest = attributeT3Requests(s, directory, home, queued);
+    return { original, s, digest };
+  }
+  return {
+    read,
+    queuedRow,
+    human,
+    file,
+    home,
+    seed: (rows: Parameters<typeof seed>[0]) =>
+      seed(rows.map((r) => ({ provider: 'claudeAgent', ...r }))),
+  };
+}
+
+test('delivered T3 interruptions stay in order and a verified review stays an event', () => {
+  const { read, queuedRow, human, seed } = claudeFixture();
+  seed([
+    { text: 'new requirement' },
+    { text: 'reuse it' },
+    { text: report, author: 'agent', origin: 'server' },
+  ]);
+  const lines = [
+    human('build it'),
+    queuedRow('new requirement'),
+    queuedRow(report),
+    queuedRow('reuse it'),
+    { type: 'assistant', message: { content: 'done' } },
+  ];
+  const { original, s, digest } = read(lines);
+  expect(original.entries).toHaveLength(2);
+  expect(digest).toBe(transcriptDigest(original));
+  expect(s.entries.map((e) => e.kind)).toEqual(['user', 'user', 'event', 'user', 'assistant']);
+  expect(s.entries[3]).toMatchObject({
+    text: 'reuse it',
+    timestamp: 103,
+    id: 'id-3:queued',
+    sourceRef: 'line:4',
+  });
+  expect(s.entries[2]).toMatchObject({
+    sourceRef: 'line:3:t3-review',
+    text: 'Internal review — Review list query\nAPPROVE on abc1234',
+  });
+  expect(snapshotDigest(s)).toBe(snapshotDigest(read(lines).s));
+  expect(read([human('request'), human(report)]).s.entries[1]?.kind).toBe('event');
+  expect(read(lines, '/another-history').s.entries).toEqual(original.entries);
+  expect(read(lines, undefined, true).s.entries).toEqual(original.entries);
+});
+
+test('queued candidates exclude copies, wrong author, session and provider, summaries, and undelivered records', () => {
+  const { read, queuedRow, human, seed } = claudeFixture();
+  seed([
+    { text: 'present' },
+    { text: 'dupe' },
+    { text: 'other', nativeId: 'other' },
+    { text: 'wrong', provider: 'antigravity' },
+    { text: 'relay', author: 'agent', origin: 'server' },
+    { text: 'ambiguous' },
+    { text: 'ambiguous', author: 'agent' },
+    { text: 'skip' },
+    { text: 'deferred' },
+  ]);
+  const lines = [
+    human('present'),
+    ...['present', 'dupe', 'dupe', 'other', 'wrong', 'relay', 'ambiguous'].map(queuedRow),
+    { ...queuedRow('skip'), isCompactSummary: true },
+    { ...queuedRow('deferred'), type: 'queue-operation' },
+    { ...queuedRow('deferred'), entrypoint: 'cli' },
+  ];
+  expect(read(lines).s.entries.map((e) => e.text)).toEqual(['present']);
+});
+
+test('a Claude deletion holds when queued evidence appears and disappears', async () => {
+  const { read, queuedRow, human, seed, home, file } = claudeFixture();
+  const lines = [human('work'), queuedRow('new requirement')];
+  const store = await freshStore();
+  const { id } = await store.capture(read(lines).s);
+  await store.delete(id);
+  seed([{ text: 'new requirement' }]);
+  const capture = async (rows: object[]) => {
+    const { s, digest } = read(rows);
+    if (!digest) throw Error('missing native digest');
+    return store.capture(s, { cwd: home, nativeTranscriptDigest: digest });
+  };
+  expect(read(lines).s.entries).toHaveLength(2);
+  expect((await capture(lines)).changed).toBe(false);
+  rmSync(file);
+  expect(read(lines).s.entries).toHaveLength(1);
+  expect((await capture(lines)).changed).toBe(false);
+  expect(await store.head(id)).toMatchObject({ deleted: true });
+  expect((await capture([...lines, human('resume')])).changed).toBe(true);
+});
+
+test('a verified Antigravity review is labeled only for the server relay', () => {
+  const { home, history, snapshot, seed } = fixture();
+  seed([{ text: report, author: 'agent', origin: 'server' }]);
+  const s = snapshot(report);
+  attributeT3Requests(s, history, home);
+  expect(s.entries[0]).toMatchObject({ kind: 'event', sourceRef: 'steps:0:t3-review' });
+});
+
+test('direct T3 review envelopes stay neutral without metadata, ordinary Claude stays unchanged', () => {
+  const { read, human, seed } = claudeFixture();
+  const result = read([human(report)]);
+  expect(result.s.entries[0]).toMatchObject({ kind: 'event', sourceRef: 'line:1' });
+  expect(result.s.title).toBe(result.s.sessionId);
+  expect(JSON.stringify(result.s)).not.toContain('node:private');
+  expect(read([{ ...human(report), entrypoint: 'cli' }]).s.entries[0]?.kind).toBe('user');
+  seed([{ text: report }]);
+  expect(read([human(report)]).s.entries[0]?.kind).toBe('user');
+});
+
+test('an oversized interruption does not invalidate the existing transcript', () => {
+  const { read, human, seed, queuedRow } = claudeFixture();
+  const text = 'a'.repeat(2_000_001);
+  seed([{ text }]);
+  const { s, original } = read([human('start'), queuedRow(text)]);
+  expect(s.entries).toEqual(original.entries);
 });

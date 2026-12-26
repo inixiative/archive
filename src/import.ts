@@ -15,7 +15,11 @@ export type TranscriptSource = (typeof TRANSCRIPT_SOURCES)[number];
 export const isTranscriptSource = (value: unknown): value is TranscriptSource =>
   (TRANSCRIPT_SOURCES as readonly unknown[]).includes(value);
 
+export type QueuedPrompt = { position: number; entry: ArchiveEntry; direct?: boolean };
+
 export interface ImportOptions {
+  /** Collector-only candidates. A queued attachment does not establish who wrote it. */
+  queued?: QueuedPrompt[];
   source: TranscriptSource;
   sourceId: string;
   sessionId?: string;
@@ -346,6 +350,35 @@ export function importTranscriptLines(
           ? row.timestamp
           : Date.parse(row.timestamp);
     const recordId = options.source === 'muse' ? text(row.id) : (row.uuid ?? row.payload?.id);
+    if (
+      options.queued &&
+      id &&
+      !lineage &&
+      row.entrypoint === 't3-code' &&
+      row.type === 'attachment' &&
+      !row.isMeta &&
+      !row.isSidechain &&
+      !row.isCompactSummary &&
+      row.attachment?.type === 'queued_command' &&
+      row.attachment.commandMode === 'prompt' &&
+      row.attachment.rowSource === 'local' &&
+      text(row.attachment.prompt) &&
+      text(row.uuid) &&
+      Number.isFinite(timestamp) &&
+      timestamp >= 0
+    ) {
+      options.queued.push({
+        position: entries.length,
+        entry: {
+          id: `${row.uuid}:queued`,
+          kind: 'event',
+          text: row.attachment.prompt,
+          timestamp,
+          sourceRef: `line:${index + 1}`,
+        },
+      });
+      continue;
+    }
     const add = (kind: ArchiveEntry['kind'], content: unknown, suffix: string, callId?: string) => {
       if (typeof content !== 'string' || !content.length) return;
       const id = `${recordId ?? `line-${index + 1}`}:${suffix}`;
@@ -376,6 +409,15 @@ export function importTranscriptLines(
             }
           : {}),
       });
+      const entry = entries.at(-1);
+      if (
+        options.queued &&
+        options.source === 'claude-code' &&
+        row.entrypoint === 't3-code' &&
+        entry?.kind === 'user' &&
+        content.startsWith('Delegated task ')
+      )
+        options.queued.push({ position: entries.length - 1, entry, direct: true });
     };
     if (options.source === 'codex') {
       // Codex records the person stopping a turn as its own event; Claude Code writes this marker.
