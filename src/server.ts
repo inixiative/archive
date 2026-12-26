@@ -42,6 +42,10 @@ const ingestSchema = z.strictObject({
   restore: z.boolean().optional(),
   /** Only recompute the stored row's evidence (a session another project holds). */
   evidenceOnly: z.boolean().optional(),
+  nativeTranscriptDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 const archiveId = z.string().regex(/^[a-f0-9]{64}$/);
 const filterFields = {
@@ -190,12 +194,14 @@ export function createArchiveHandler(
         return json({ data: { sourceId: await store.sourceId(), protocol: 2 } });
       }
       if (path === '/api/v1/archive/ingest') {
-        const { snapshot, previousDigest, cwd, restore, evidenceOnly } = ingestSchema.parse(body);
+        const { snapshot, previousDigest, cwd, restore, evidenceOnly, nativeTranscriptDigest } =
+          ingestSchema.parse(body);
         return json({
           data: await store.capture(snapshot, {
             previousDigest,
             ...(cwd ? { cwd } : {}),
             ...(restore ? { restore } : {}),
+            ...(nativeTranscriptDigest ? { nativeTranscriptDigest } : {}),
             ...(evidenceOnly ? { evidenceOnly } : {}),
           }),
         });

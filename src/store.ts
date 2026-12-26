@@ -356,7 +356,13 @@ export class ArchiveStore {
         }
         // A session deleted here stays deleted while its transcript is unchanged, however a
         // collector tags it; the tombstone takes the writer's digest so `head` matches it.
-        const transcript = transcriptDigest(incoming);
+        const transcript =
+          incoming.source === 'antigravity' &&
+          !incoming.lineage &&
+          options.cwd &&
+          options.nativeTranscriptDigest
+            ? options.nativeTranscriptDigest
+            : transcriptDigest(incoming);
         const tombstone = old ? null : await tx.archiveTombstone.findUnique({ where: { id } });
         if (
           tombstone &&
@@ -2815,6 +2821,7 @@ export type CaptureOptions = {
    * session, entries) is the row's: for a session another project holds. Nothing else changes.
    */
   evidenceOnly?: boolean;
+  nativeTranscriptDigest?: string;
 };
 
 /** A capture that lost a race or arrived out of order; the server answers 409. */
