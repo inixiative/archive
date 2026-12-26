@@ -2171,6 +2171,16 @@ export class ArchiveStore {
       window.push(shown);
     }
     const index = new Map(entries.map((e, i) => [e.id, i]));
+    const protectedRanges: { from: number; to: number }[] = [];
+    if (context.rebuilding && context.governing) {
+      const kept = sensitiveEntries(context.governing, entries);
+      for (const entry of window) {
+        if (!kept.has(entry.id)) continue;
+        const previous = protectedRanges.at(-1);
+        if (previous && previous.to + 1 === entry.index) previous.to = entry.index;
+        else protectedRanges.push({ from: entry.index, to: entry.index });
+      }
+    }
     const last = plan?.parts.at(-1);
     const startProject = evidence?.startProjectId;
     return {
@@ -2212,7 +2222,7 @@ export class ArchiveStore {
       before: entries
         .slice(Math.max(0, from - 3), from)
         .map((e, i) => show(e, Math.max(0, from - 3) + i, 400)),
-      ...(plan
+      ...(plan || protectedRanges.length
         ? {
             prior: {
               ...(last
@@ -2225,13 +2235,16 @@ export class ArchiveStore {
                     },
                   }
                 : {}),
-              sensitive: plan.parts
-                .filter((p) => p.sensitive)
-                .map((p) => ({
-                  from: index.get(p.firstEntryId) ?? 0,
-                  to: index.get(p.lastEntryId) ?? 0,
-                })),
-              redactions: plan.redactions.map((r) => ({
+              sensitive: [
+                ...(plan?.parts
+                  .filter((p) => p.sensitive)
+                  .map((p) => ({
+                    from: index.get(p.firstEntryId) ?? 0,
+                    to: index.get(p.lastEntryId) ?? 0,
+                  })) ?? []),
+                ...protectedRanges,
+              ],
+              redactions: (plan?.redactions ?? []).map((r) => ({
                 entry: index.get(r.entryId) ?? 0,
                 reason: r.reason,
               })),
