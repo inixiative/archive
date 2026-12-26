@@ -149,7 +149,10 @@ export class ArchiveClient {
    * Captures a snapshot as the next revision, retrying when another writer got there first. `cwd`
    * is the session's working directory, for the evidence the server computes at ingest.
    */
-  async capture(input: unknown, context: { cwd?: string; evidenceOnly?: boolean } = {}) {
+  async capture(
+    input: unknown,
+    context: { cwd?: string; evidenceOnly?: boolean; nativeTranscriptDigest?: string } = {},
+  ) {
     const snapshot = archiveSnapshotSchema.parse(input);
     const id = archiveKey(snapshot);
     for (let attempt = 0; ; attempt++) {
@@ -166,6 +169,9 @@ export class ArchiveClient {
           snapshot,
           previousDigest: head?.digest ?? null,
           ...(context.cwd ? { cwd: context.cwd } : {}),
+          ...(context.nativeTranscriptDigest
+            ? { nativeTranscriptDigest: context.nativeTranscriptDigest }
+            : {}),
           ...(context.evidenceOnly ? { evidenceOnly: true } : {}),
         });
       } catch (error) {

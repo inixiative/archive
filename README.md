@@ -21,7 +21,7 @@ Archive normalizes six `source` values into one `ArchiveSnapshot` schema (`schem
 | `foundry` | Native thread snapshots via `@inixiative/archive/remote` | Written directly over HTTP | `ArchiveClient.capture()` |
 | `chatgpt` | Desktop conversation reader JSON (`thread`, `page`, `turns`) | Explicit `--file` path | `import --source chatgpt` |
 
-For Antigravity CLI, add a separate collector pointing at `~/.gemini/antigravity-cli/conversations`. For T3 Code’s Antigravity provider, point one at `~/.t3/userdata/providers/antigravity`. Archive searches the provider instances under that directory. T3 sessions written to the standard Claude Code and Codex histories use their existing collectors.
+For Antigravity CLI, add a separate collector pointing at `~/.gemini/antigravity-cli/conversations`. For T3 Code’s Antigravity provider, point one at `~/.t3/userdata/providers/antigravity`. Archive searches the provider instances under that directory and reads the local T3 state database to distinguish human requests from agent relays. Only a unique match in the same session counts as a human turn. T3 sessions written to the standard Claude Code and Codex histories use their existing collectors.
 
 Muse sessions always stay personal and never route to organizations.
 

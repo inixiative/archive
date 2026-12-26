@@ -23,6 +23,7 @@ import {
   UNROUTED,
 } from './index';
 import type { ArchiveClient } from './remote';
+import { attributeT3Requests } from './t3Requests';
 import { type AtlasFileConcepts, atlasTags, provenanceReferences } from './tags';
 
 export { UNROUTED } from './index';
@@ -766,6 +767,7 @@ export async function collectSessionsForPeers(
       }
       if (snapshot.sessionId !== meta.sessionId && (await claimed(snapshot.sessionId, meta)))
         continue;
+      const nativeTranscriptDigest = attributeT3Requests(snapshot, group.directory);
       const { cwd } = meta;
       if (!repositories.has(cwd)) repositories.set(cwd, git(cwd, 'remote', 'get-url', 'origin'));
       if (config.atlas && !graphs.has(cwd)) graphs.set(cwd, atlasGraph(cwd));
@@ -828,7 +830,10 @@ export async function collectSessionsForPeers(
         settle(collector, 'unchanged');
       else {
         try {
-          const captured = await archive.capture(snapshot, { cwd });
+          const captured = await archive.capture(snapshot, {
+            cwd,
+            ...(nativeTranscriptDigest ? { nativeTranscriptDigest } : {}),
+          });
           if (captured.dropped) {
             settle(collector, 'dropped');
             remember('dropped', meta);

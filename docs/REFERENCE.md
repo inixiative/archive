@@ -138,6 +138,7 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 - Default history directory: `~/.gemini/antigravity/conversations` (`*.db` SQLite databases, up to 1 GB, opened read-only with `PRAGMA trusted_schema=OFF` and `immutable=1` when no `-wal` file exists).
 - For Antigravity CLI sessions, add a separate collector with `--directory ~/.gemini/antigravity-cli/conversations` and the same project roots.
 - For T3 Code, use a distinct collector name per project with `--source antigravity --directory ~/.t3/userdata/providers/antigravity`. The collector descends into each instance’s `antigravity-acp/conversations` directory. Reuse the project roots and worktree settings you want to capture. Each history has its own project matching and optional catch-all.
+- When the configured history is exactly `~/.t3/userdata/providers/antigravity`, the collector opens the adjacent T3 state database (`~/.t3/userdata/statev2.sqlite`) read-only. For top-level sessions, it matches plain prompts and current requests inside T3 envelopes to web messages marked human in the same native session. Only a unique exact match on both sides becomes a user turn. Missing metadata, duplicate wording and agent messages stay events. Runtime instructions are excluded from extracted requests. The collector passes the original transcript digest to local ingest so that attribution changes alone cannot restore a deleted session. This digest stays out of published snapshots. Unverified JSON input gets a text label to distinguish it from recorded feedback, with an ellipsis if the label would exceed the entry limit. A new scan of the history after a restart can recover attribution when T3 was unavailable.
 - Reads committed visible user and assistant messages (including compacted history) and subagent launch markers (`spawn-<childUuid>`). Links subagents to their parent session via `lineage` (`parentSessionId`, `parentEntryId`, `rootSessionId`). A child without a matching launch marker in its parent stays local during routing.
 - Records model names from `gen_metadata` when available. Excludes reasoning, editor context, attachments, tool content, and legacy protobuf backup files (`coverage.completeness` is `partial`). A readable database still requires a matching workspace path to be collected.
 
@@ -282,7 +283,7 @@ All data endpoints are `POST /api/v1/archive/<action>` with `Authorization: Bear
 | Action | Request body | Response `data` |
 | --- | --- | --- |
 | `info` | `{}` | `{ sourceId, protocol: 2 }` |
-| `ingest` | `{ snapshot, previousDigest, cwd?, restore?, evidenceOnly? }` | `{ id, digest, revision, changed, dropped? }` |
+| `ingest` | `{ snapshot, previousDigest, cwd?, restore?, evidenceOnly?, nativeTranscriptDigest? }` | `{ id, digest, revision, changed, dropped? }` |
 | `head` | `{ archiveId }` | `{ id, digest, storedDigest, revision, projectId, supersededBy, evidenceKey, deleted? }` (`revision: 0` and `deleted: true` on tombstones; `404` if absent) |
 | `read` | `{ archiveId, revision? }` | `{ id, revision, digest, snapshot, chunks }` (`410` if compacted, `404` if absent) |
 | `list` | `{ ...filters, limit?, beforeId? }` (`limit` 1..100, default 20) | `{ archives, nextCursor }` |
