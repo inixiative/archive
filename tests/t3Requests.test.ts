@@ -360,6 +360,35 @@ test('queued candidates exclude copies, wrong author, session and provider, summ
   expect(read(lines).s.entries.map((e) => e.text)).toEqual(['present']);
 });
 
+test('messages typed in the terminal while Claude works are the person’s, repeats and images included', () => {
+  const { read, queuedRow, human } = claudeFixture();
+  const typed = (prompt: unknown, kind = 'human') => ({
+    type: 'attachment',
+    entrypoint: 'cli',
+    attachment: { type: 'queued_command', commandMode: 'prompt', prompt, origin: { kind } },
+  });
+  const lines = [
+    human('yes'),
+    typed('yes'),
+    typed('reuse it'),
+    typed([{ type: 'text', text: 'see this' }, { type: 'image' }]),
+    typed('a subagent report', 'peer'),
+    typed('<task-notification>done</task-notification>'),
+    { ...queuedRow('no origin'), entrypoint: 'cli' },
+    { type: 'assistant', message: { content: 'done' } },
+  ];
+  const { original, s, digest } = read(lines);
+  expect(original.entries).toHaveLength(2);
+  expect(digest).toBe(transcriptDigest(original));
+  expect(s.entries.map((e) => [e.kind, e.text])).toEqual([
+    ['user', 'yes'],
+    ['user', 'yes'],
+    ['user', 'reuse it'],
+    ['user', 'see this'],
+    ['assistant', 'done'],
+  ]);
+});
+
 test('a Claude deletion holds when queued evidence appears and disappears', async () => {
   const { read, queuedRow, human, seed, home, file } = claudeFixture();
   const lines = [human('work'), queuedRow('new requirement')];

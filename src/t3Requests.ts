@@ -113,16 +113,21 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
       markReview(entry, review);
   }
   const recovered = new Map<number, ArchiveEntry[]>();
-  for (const { position, entry, direct } of queued) {
+  for (const { position, entry, direct, human } of queued) {
     if (direct) continue;
     const text = entry.text;
-    if (existing.has(text) || candidates.get(text)?.length !== 1) continue;
-    const rows = matches.get(text);
-    if (rows?.length !== 1) continue;
-    const review = reviewOf(text);
-    if (rows[0]?.human === 1 && typedPrompt(text)) entry.kind = 'user';
-    else if (review && rows[0]?.relay === 1) markReview(entry, review);
-    else continue;
+    if (human) {
+      if (!typedPrompt(text)) continue;
+      entry.kind = 'user';
+    } else {
+      if (existing.has(text) || candidates.get(text)?.length !== 1) continue;
+      const rows = matches.get(text);
+      if (rows?.length !== 1) continue;
+      const review = reviewOf(text);
+      if (rows[0]?.human === 1 && typedPrompt(text)) entry.kind = 'user';
+      else if (review && rows[0]?.relay === 1) markReview(entry, review);
+      else continue;
+    }
     const group = recovered.get(position) ?? [];
     group.push(entry);
     recovered.set(position, group);
