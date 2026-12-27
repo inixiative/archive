@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectSessions } from '../src/collector';
 import { archiveSnapshotSchema } from '../src/index';
-import { ArchiveClient, localArchive } from '../src/remote';
+import { ArchiveClient, ArchiveRangeUnsupported, localArchive } from '../src/remote';
 import { startArchiveServer } from '../src/server';
 import { freshStore, testDatabaseUrl } from './db';
 
@@ -225,4 +225,79 @@ test('claims over HTTP: hold renews a lease, state reports it, fulfil needs the 
   } finally {
     await server.close();
   }
+});
+
+const longSession = (count: number) =>
+  archiveSnapshotSchema.parse({
+    schemaVersion: 1,
+    sourceId: '1ae3ac76-faa8-4498-8072-425ab35f453c',
+    source: 'foundry',
+    sessionId: 'long',
+    title: 'A long session',
+    tags: ['project:archive'],
+    capturedAt: count,
+    coverage: { reasoning: 'unavailable', completeness: 'recorded', omissions: [] },
+    entries: Array.from({ length: count }, (_, at) => ({
+      id: `entry-${at}`,
+      kind: at % 2 ? 'assistant' : 'user',
+      text: `Entry ${at} 🏰 "quoted" \\ 文本`,
+      timestamp: at,
+      sourceRef: `entry:${at}`,
+    })),
+  });
+
+test('ranges of entries put together are the whole session, and stay on their revision', async () => {
+  await freshStore('serve');
+  const server = await startArchiveServer({
+    databaseUrl: testDatabaseUrl('serve'),
+    token,
+    port: 0,
+  });
+  try {
+    const client = new ArchiveClient({ url: server.server.url.href, token });
+    const { id } = await client.capture(longSession(23));
+    const whole = (await client.read(id))!;
+    const { entries: all, ...session } = whole.snapshot;
+    const pages = await Promise.all(
+      [0, 10, 20].map((from) => client.readEntries(id, { from, count: 10 }, 1)),
+    );
+    expect(pages.map((page) => page?.entries.length)).toEqual([10, 10, 3]);
+    expect(pages.flatMap((page) => page?.entries ?? [])).toEqual(all);
+    for (const page of pages) {
+      const { entries: _, ...rest } = page!;
+      const { revision, digest } = whole;
+      expect(rest).toEqual({ id, revision, digest, session, totalEntries: 23 });
+    }
+    expect(await client.readEntries(id, { from: 23, count: 10 })).toMatchObject({ entries: [] });
+    expect(await client.readEntries('f'.repeat(64), { from: 0, count: 10 })).toBeUndefined();
+
+    // The session grows and its first revision is compacted: a page never mixes the two.
+    await client.capture(longSession(31));
+    await expect(client.readEntries(id, { from: 20, count: 10 }, 1)).rejects.toMatchObject({
+      status: 410,
+    });
+    expect(await client.readEntries(id, { from: 20, count: 10 }, 2)).toMatchObject({
+      revision: 2,
+      totalEntries: 31,
+    });
+  } finally {
+    await server.close();
+  }
+});
+
+test.each([
+  ['refuses the range', () => Response.json({ error: 'Invalid archive request' }, { status: 400 })],
+  [
+    'ignores the range',
+    () => Response.json({ data: { id: 'a', revision: 1, digest: 'b', snapshot: {}, chunks: [] } }),
+  ],
+])('an older Archive that %s is never taken for a page', async (_, answer) => {
+  const client = new ArchiveClient({
+    url: 'http://127.0.0.1:1',
+    token,
+    fetch: (async () => answer()) as unknown as typeof fetch,
+  });
+  await expect(client.readEntries('a', { from: 0, count: 10 })).rejects.toBeInstanceOf(
+    ArchiveRangeUnsupported,
+  );
 });

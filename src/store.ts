@@ -61,6 +61,7 @@ import {
   type ClaimSource,
   type ClaimState,
   defaultSettings,
+  type EntryRange,
   type TagDefinition,
   tagDefinitionSchema,
   tagSchema,
@@ -120,6 +121,15 @@ const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['li
   list.find(
     (e) => (lineage.toolUseId && e.callId === lineage.toolUseId) || e.id === lineage.parentEntryId,
   )?.id;
+
+/** A compacted revision is refused by name; one that never was is absent. */
+const noRevision = (kept: number, revision?: number): undefined => {
+  if (revision !== undefined && revision < kept)
+    throw new RevisionCompacted(
+      `Revision ${revision} was compacted; this Archive keeps revision ${kept}`,
+    );
+  return undefined;
+};
 
 const toChunk = (row: {
   id: string;
@@ -514,19 +524,48 @@ export class ArchiveStore {
       where: { archiveId_revision: { archiveId: id, revision: revision ?? archive.revision } },
       include: { chunks: { orderBy: { position: 'asc' } } },
     });
-    if (!row) {
-      if (revision !== undefined && revision < archive.revision)
-        throw new RevisionCompacted(
-          `Revision ${revision} was compacted; this Archive keeps revision ${archive.revision}`,
-        );
-      return undefined;
-    }
+    if (!row) return noRevision(archive.revision, revision);
     return {
       id,
       revision: row.revision,
       digest: row.digest,
       snapshot: archiveSnapshotSchema.parse(row.snapshot),
       chunks: row.chunks.map(toChunk),
+    };
+  }
+  /**
+   * A range of a session's entries beside its other fields, at the revisions `read` offers. The
+   * database cuts the range, so only the page is sent and parsed.
+   */
+  async readEntries(id: string, { from, count }: EntryRange, revision?: number) {
+    const archive = await this.db.archive.findUnique({ where: { id }, select: { revision: true } });
+    if (!archive) return undefined;
+    const [row] = await this.db.$queryRaw<
+      {
+        revision: number;
+        digest: string;
+        session: Record<string, unknown>;
+        entries: unknown[];
+        totalEntries: number;
+      }[]
+    >`
+      SELECT "revision", "digest", "snapshot" - 'entries' AS "session",
+        jsonb_path_query_array("snapshot", '$.entries[$from to $to]',
+          jsonb_build_object('from', ${from}::int, 'to', ${from + count - 1}::int)) AS "entries",
+        jsonb_array_length("snapshot" -> 'entries') AS "totalEntries"
+      FROM "revisions" WHERE "archiveId" = ${id} AND "revision" = ${revision ?? archive.revision}`;
+    if (!row) return noRevision(archive.revision, revision);
+    const { entries, ...session } = archiveSnapshotSchema.parse({
+      ...row.session,
+      entries: row.entries,
+    });
+    return {
+      id,
+      revision: row.revision,
+      digest: row.digest,
+      session,
+      entries,
+      totalEntries: row.totalEntries,
     };
   }
   /**

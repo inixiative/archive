@@ -288,6 +288,7 @@ All data endpoints are `POST /api/v1/archive/<action>` with `Authorization: Bear
 | `ingest` | `{ snapshot, previousDigest, cwd?, restore?, evidenceOnly?, nativeTranscriptDigest? }` | `{ id, digest, revision, changed, dropped? }` |
 | `head` | `{ archiveId }` | `{ id, digest, storedDigest, revision, projectId, supersededBy, evidenceKey, deleted? }` (`revision: 0` and `deleted: true` on tombstones; `404` if absent) |
 | `read` | `{ archiveId, revision? }` | `{ id, revision, digest, snapshot, chunks }` (`410` if compacted, `404` if absent) |
+| `read` | `{ archiveId, revision?, entries: { from, count } }` | `{ id, revision, digest, session, entries, totalEntries }`: that range of the entries and the snapshot's other fields, without chunks. The refusals are the same. An Archive from before this refuses `entries` with `400` |
 | `list` | `{ ...filters, limit?, beforeId? }` (`limit` 1..100, default 20) | `{ archives, nextCursor }` |
 | `search` | `{ ...filters, query?, budget?, limit?, beforeId? }` (`budget` 16..32768, default 2048) | `{ archives, tokenCount, nextCursor }` |
 | `tag` | `{ archiveId, add?, remove? }` | `{ id, tags }` |
