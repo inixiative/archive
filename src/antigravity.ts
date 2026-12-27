@@ -81,6 +81,26 @@ function launch(payload: Uint8Array) {
   return spawnId(child);
 }
 
+// The argument of each tool that says where it worked. Nothing else of a call is read: its
+// content, its results and every other tool stay in the history.
+const TOOL_PLACES: Record<string, { argument: string; as: 'path' | 'command' }> = {
+  read_file: { argument: 'Path', as: 'path' },
+  write_file: { argument: 'Path', as: 'path' },
+  edit_file: { argument: 'Path', as: 'path' },
+  run_command: { argument: 'CommandLine', as: 'command' },
+};
+function toolPlace(meta: Uint8Array) {
+  const call = bytes(meta, 4);
+  const name = decoder.decode(bytes(call, 2));
+  const place = Object.hasOwn(TOOL_PLACES, name) ? TOOL_PLACES[name] : undefined;
+  const input = place && decoder.decode(bytes(call, 3));
+  // A compacted step keeps the tool's name without its arguments.
+  if (!place || !input) return;
+  const value: unknown = JSON.parse(input)[place.argument];
+  if (typeof value !== 'string' || !value) return;
+  return JSON.stringify({ name, input: { [place.as]: value } });
+}
+
 function messages(db: Database) {
   const models = modelNames(db);
   const entries: ArchiveEntry[] = [];
@@ -108,6 +128,17 @@ function messages(db: Database) {
         size = transcriptSize(size, entries.length, text);
         entries.push({ id, kind: 'event', text, timestamp, sourceRef });
       }
+      const place = toolPlace(meta);
+      if (place) {
+        size = transcriptSize(size, entries.length, place);
+        entries.push({
+          id: `step-${row.idx}`,
+          kind: 'tool-call',
+          text: place,
+          timestamp,
+          sourceRef,
+        });
+      }
       continue;
     }
     const user = row.step_type === 14;
@@ -128,7 +159,8 @@ function messages(db: Database) {
       ...(model ? { model } : {}),
     });
   }
-  if (!entries.length) throw new EmptyTranscript('No visible Antigravity messages');
+  if (entries.every((entry) => entry.kind === 'tool-call'))
+    throw new EmptyTranscript('No visible Antigravity messages');
   return entries;
 }
 
@@ -199,7 +231,7 @@ export function readAntigravity(file: string, options?: ImportOptions) {
         reasoning: 'unavailable',
         completeness: 'partial',
         omissions: [
-          'Visible messages and launch markers only. Excludes reasoning, editor context, tool content and attachments.',
+          'Visible messages, launch markers, and the paths and commands of tool calls. Excludes reasoning, editor context, tool content and attachments.',
         ],
       },
     });
