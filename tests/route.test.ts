@@ -1390,6 +1390,94 @@ test('the sensitivity pass adds redactions per work part and its holds narrow; i
   expect(text).toContain('Fix warehouse');
 });
 
+/** A planner that routes every new entry to westwind, two to a part, and checks that go as told. */
+const checking = (checks: (string | Error)[]) => {
+  const asked: string[] = [];
+  const model: SuggestModel = {
+    model: 'claude-sonnet-5-5',
+    async decide({ key, input }) {
+      asked.push(key);
+      if (key === 'archive-route') {
+        const [from, to] = input
+          .match(/## New entries \(E(\d+)–E(\d+)/)!
+          .slice(1)
+          .map(Number);
+        const parts = [];
+        for (let at = from!; at <= to!; at += 2)
+          parts.push({ from: at, to: at + 1, organizations: ['westwind'] });
+        return { content: JSON.stringify(plan(parts)) };
+      }
+      const check = checks.shift()!;
+      if (check instanceof Error) throw check;
+      return { content: check };
+    },
+  };
+  return { model, asked };
+};
+const clean = JSON.stringify({ hold: false, redactions: [] });
+const limit = () => new DecisionError('quota', 'rate-limited', 'attempted', true);
+const turns = (n: number) =>
+  Array.from({ length: n }, (_, i) => [
+    { kind: 'user' as const, text: `Fix ${i}` },
+    call({ file_path: `/z/${i}.ts` }),
+    { kind: 'assistant' as const, text: `Fixed ${i}` },
+  ]).flat();
+
+test('a usage limit in the sensitivity pass records and sends nothing; the next run checks every part again', async () => {
+  const { store, archive } = await setup();
+  await store.capture(session('limited', turns(2)), { cwd: '/z' });
+  const { model, asked } = checking([clean, limit(), clean, clean]);
+  const round = ['archive-route', 'archive-sensitivity', 'archive-sensitivity'];
+  expect(await runRouting(archive, model)).toMatchObject({ due: 1, valid: 0, held: 1 });
+  expect(asked).toEqual(round);
+  expect(await store.db.routingPlan.count()).toBe(0);
+  expect(await parts(store)).toEqual([]);
+  expect(await runRouting(archive, model)).toMatchObject({
+    due: 1,
+    valid: 1,
+    sensitivity: { calls: 2, held: 0, unreadable: 0, failed: 0 },
+  });
+  expect(asked).toEqual([...round, ...round]);
+  expect(await parts(store)).toHaveLength(2);
+});
+
+test('a sensitivity call that fails holds its part alone, counted apart from an unreadable answer', async () => {
+  const { store, archive } = await setup();
+  const { id } = await store.capture(session('failing-check', turns(3)), { cwd: '/z' });
+  const { model } = checking([clean, new Error('Turn timed out'), 'no JSON here']);
+  expect(await runRouting(archive, model)).toMatchObject({
+    valid: 1,
+    sensitivity: { calls: 3, held: 0, unreadable: 1, failed: 1 },
+  });
+  expect(await parts(store)).toHaveLength(1);
+  const stored = await store.db.routingPlan.findUniqueOrThrow({ where: { archiveId: id } });
+  expect(storedPlanSchema.parse(stored.plan).heldForReview).toHaveLength(4);
+  expect(await store.routingDue({ limit: 5, now: Date.now() + 10 * 3_600_000 })).toEqual([]);
+});
+
+test('a usage limit in the sensitivity pass leaves earlier holds as they were', async () => {
+  const { store, archive } = await setup();
+  const { id } = await store.capture(session('held-before', turns(2)), { cwd: '/z' });
+  const first = checking([JSON.stringify({ hold: true, redactions: [] }), 'no JSON here']);
+  await runRouting(archive, first.model);
+  const row = () => store.db.routingPlan.findUniqueOrThrow({ where: { archiveId: id } });
+  const before = storedPlanSchema.parse((await row()).plan);
+  expect(before.sensitive).toHaveLength(2);
+  expect(before.heldForReview).toHaveLength(4);
+  await store.capture({ ...session('held-before', turns(3)), capturedAt: 2 }, { cwd: '/z' });
+  const due = await row();
+  const { model } = checking([limit(), clean]);
+  await runRouting(archive, model);
+  expect(await row()).toEqual(due);
+  expect(await parts(store)).toEqual([]);
+  // Once checked, the new part goes; the earlier holds stand.
+  expect(await runRouting(archive, model)).toMatchObject({ due: 1, valid: 1 });
+  const after = storedPlanSchema.parse((await row()).plan);
+  expect(after.sensitive).toEqual(before.sensitive);
+  expect(after.heldForReview).toEqual(before.heldForReview);
+  expect((await parts(store)).map((p) => p.entries)).toEqual([2]);
+});
+
 test('a sensitivity answer the pass cannot read holds its part; an E-labelled entry is read', async () => {
   const { store, archive } = await setup({ personalSpans: 'redact' });
   const s = session('malformed', [

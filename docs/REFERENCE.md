@@ -95,7 +95,7 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 - `archive route --backfill [--dry-run] [--limit N] [--no-sensitivity]`: Plans every unplanned session and prints what destinations currently hold against what the new plans publish.
 - `archive route plans [--all] [--limit 50]`: Lists plans awaiting review (held, redacted, or low-confidence unread plans), or all plans with `--all`.
 - `archive route review --id ARCHIVE_ID`: Marks a plan read in the review queue.
-- If the planner hits a provider rate limit, the session stays due for the next watch pass or manual run. Existing privacy decisions remain in force. Missing or unreadable sensitivity checks keep the affected parts local.
+- If the planner hits a provider rate limit, the session stays due for the next watch pass or manual run. That holds for the sensitivity pass's calls too. Existing privacy decisions remain in force. A sensitivity check that fails for any other reason, or whose answer can't be read, keeps its part local; the run's report counts them as `failed` and `unreadable`.
 - `archive route reset --id ARCHIVE_ID`: Clears a session's routing plan and its sticky decisions so it re-plans from scratch.
 - `archive personal-spans [hold|redact]`: Reads or sets handling of career, investor, and coworker spans found inside work parts (`hold` by default keeps the whole part personal for review; `redact` redacts the span and allows the part to publish).
 - `archive publish [on|off]`: Reads or sets the global outbound publishing switch (`off` by default).
