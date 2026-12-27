@@ -21,6 +21,17 @@ export type InstructionFile = z.infer<typeof instructionFileSchema>;
 export type InstructionVersion = Omit<InstructionFile, 'text'> & { hash: string };
 
 /**
+ * What a record gives: the files a session starts with (`instructions`), or a deeper folder's file,
+ * given when the session first reads there (`nested_memory`).
+ */
+const givenFiles = (attachment: any): any[] => {
+  if (attachment?.type === 'instructions' && Array.isArray(attachment.files))
+    return attachment.files;
+  if (attachment?.type === 'nested_memory') return [attachment.content];
+  return [];
+};
+
+/**
  * Adds the instruction files a Claude Code record gives its session. Each record of a resumed or
  * compacted session repeats them; only a version unlike the last one given is added.
  */
@@ -28,9 +39,8 @@ export function addInstructions(
   files: InstructionFile[],
   row: { type?: unknown; timestamp?: unknown; attachment?: any },
 ) {
-  if (row.type !== 'attachment' || row.attachment?.type !== 'instructions') return;
-  if (!Array.isArray(row.attachment.files)) return;
-  for (const given of row.attachment.files) {
+  if (row.type !== 'attachment') return;
+  for (const given of givenFiles(row.attachment)) {
     const file = instructionFileSchema.safeParse({
       type: given?.type,
       path: given?.path,

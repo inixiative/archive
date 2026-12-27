@@ -829,7 +829,9 @@ export async function collectSessionsForPeers(
       const old = await archive.head(id);
       // Beside the capture, never in it: a snapshot travels, and these files stay on this machine.
       const keepInstructions = async () => {
-        if (instructions.length && old?.instructionsKey !== instructionsKey(instructions))
+        // None clears the list of a row another transcript held.
+        if (!keepsInstructions || (!instructions.length && !old?.instructionsKey)) return;
+        if (old?.instructionsKey !== instructionsKey(instructions))
           await archive.keepInstructions?.(id, instructions);
       };
       // A session belongs to one project; only one the catch-all held moves to its routed project.

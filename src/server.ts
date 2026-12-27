@@ -83,7 +83,7 @@ const readSchema = z.strictObject({
 });
 const instructionsReadSchema = z.strictObject({ archiveId });
 const instructionsKeepSchema = instructionsReadSchema.extend({
-  files: z.array(instructionFileSchema).min(1).max(10_000),
+  files: z.array(instructionFileSchema).max(10_000),
 });
 const tagSchema = z.strictObject({
   archiveId,

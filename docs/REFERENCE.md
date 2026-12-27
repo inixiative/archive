@@ -129,12 +129,12 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 
 #### Instruction files
 
-Claude Code records the `CLAUDE.md` files it gives a session in that session's log, and deletes the log after about 30 days. This machine's own Archive keeps them, so a session can later be read beside the rules it was given.
+Claude Code records the `CLAUDE.md` files it gives a session in that session's log (those it starts with, and a deeper folder's when it first reads there), and deletes the log after about 30 days. This machine's own Archive keeps them, so a session can later be read beside the rules it was given.
 
 - **What is read:** The `User` and `Project` types only, from the explicit list in `src/instructions.ts`. Memory files (`AutoMem`), `CLAUDE.local.md` (`Local`), and any type Claude Code adds later are never read.
 - **What is stored:** Each version once, in `instruction_versions`, under the hash of its text, with secrets scrubbed (`@inixiative/secret-scratch`) before anything is stored. A session's list (`session_instructions`) holds the path, type, hash, and when the file was given, by the log's own record. A file that changes during a session is listed once per version. Deleting a session by any route drops its list, and a version goes when no list names it.
 - **What never leaves:** These are private notes. They are kept beside the snapshot, never in it, so they reach no entry, search, summary, suggestion, routing plan, export, published part, or other Archive. A server keeps them only when started with `--keep-instructions`, and `ArchiveClient` sends them only to a loopback address. A hosted Archive has the empty tables from the shared schema, and its `instructions/*` endpoints answer `404`.
-- **Sessions archived before:** `head` returns what a session's list was made from (`instructionsKey`). A collector compares it with each log it reads and sends the files when they differ, so sessions already stored get their lists while their logs are still on disk.
+- **Sessions archived before:** `head` returns what a session's list was made from (`instructionsKey`). A collector compares it with each log it reads and sends the files when they differ, so sessions already stored get their lists while their logs are still on disk. A session its driver records itself (Foundry, see [Claims](#claims)) is not read, so it has none.
 
 ### Codex (`--source codex`)
 

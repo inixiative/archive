@@ -60,6 +60,17 @@ const transcript = (
     .map((row) => JSON.stringify({ sessionId, cwd, ...extra, ...row }))
     .join('\n');
 
+/** A deeper folder's file, as Claude Code records it when a session first reads there. */
+const nested = (sessionId: string, file: Given, minute: number) =>
+  JSON.stringify({
+    sessionId,
+    cwd: '/w',
+    type: 'attachment',
+    uuid: `${sessionId}-n${minute}`,
+    timestamp: at(minute),
+    attachment: { type: 'nested_memory', path: file.path, content: file, displayPath: file.path },
+  });
+
 const givenBy = (log: string) => {
   const instructions: InstructionFile[] = [];
   const snapshot = importTranscript(log, {
@@ -148,6 +159,18 @@ test('only a person’s and a folder’s instruction files are read, by an expli
     ['Project', 'Use Bun.'],
   ]);
   expect(JSON.stringify(snapshot)).not.toContain('Use Bun.');
+});
+
+test('a deeper folder’s file is there from when the session first read in that folder', () => {
+  const deeper = (minute: number, type = 'Project') =>
+    nested('deep', rules('Deeper.', '/w/apps/CLAUDE.md', type), minute);
+  const { instructions } = givenBy(
+    [transcript('deep', [[rules('One.')]]), deeper(70, 'Local'), deeper(71), deeper(72)].join('\n'),
+  );
+  expect(instructions).toMatchObject([
+    { path: '/w/CLAUDE.md', text: 'One.' },
+    { path: '/w/apps/CLAUDE.md', text: 'Deeper.', givenAt: START + 71 * 60_000 },
+  ]);
 });
 
 test('a file that changes during a session is there once per version, at the log’s own time', () => {
@@ -269,6 +292,15 @@ test('a version goes when no session’s list names it, however its sessions wen
     // Its log changed: the list is what the log gives now.
     archive.write('b', transcript('b', [[rules('Shared.')]], { said: 'Fix it again' }));
     expect(await archive.collect()).toMatchObject({ imported: 1 });
+    expect(await versions(archive.store)).toEqual(['Shared.']);
+
+    // Another transcript in its place, given no files.
+    archive.write('b', transcript('b', [], { said: 'Something else' }));
+    expect(await archive.collect()).toMatchObject({ imported: 1 });
+    expect(await listOf(archive.store, 'b')).toEqual([]);
+    expect(await versions(archive.store)).toEqual([]);
+    archive.write('b', transcript('b', [[rules('Shared.')]]));
+    await archive.collect();
     expect(await versions(archive.store)).toEqual(['Shared.']);
 
     // Retention.
@@ -406,7 +438,13 @@ test('a marked line in an instruction file reaches no output, model, request or 
     });
     const mine = rules(`Always say ${MARK}.`);
     const theirs = rules(`Never say ${MARK}.`, `/z/${MARK}/CLAUDE.md`);
-    archive.write('mine', transcript('mine', [[mine], [rules(`Changed ${MARK}.`)]]));
+    const deeper = rules(`Deeper ${MARK}.`, '/w/apps/CLAUDE.md');
+    archive.write(
+      'mine',
+      [transcript('mine', [[mine], [rules(`Changed ${MARK}.`)]]), nested('mine', deeper, 62)].join(
+        '\n',
+      ),
+    );
     archive.write('theirs', transcript('theirs', [[theirs]], { cwd: '/z' }));
     const peers = [
       archive.project,
@@ -476,9 +514,23 @@ test('a marked line in an instruction file reaches no output, model, request or 
     expect(JSON.stringify(kingdom.executed)).toContain('Fix the parser');
     expect(JSON.stringify(kingdom.executed)).not.toContain(MARK);
 
+    // Nor a hash made from one.
+    const own = new URL(sent.find(({ url }) => url.endsWith('/info'))!.url).origin;
+    const hashes = [
+      ...(await store.db.instructionVersion.findMany()).map(({ hash }) => hash),
+      ...(await store.db.archive.findMany()).flatMap((row) => row.instructionsKey ?? []),
+    ];
+    expect(hashes).toHaveLength(6);
+    const outside = [
+      ...shown,
+      ...received,
+      JSON.stringify(kingdom.executed),
+      ...sent.filter(({ url }) => !url.startsWith(own)).map(({ url, body }) => url + body),
+    ].join('\n');
+    for (const hash of hashes) expect(outside).not.toContain(hash);
+
     // Every request made, to anywhere: only the machine's own Archive is given it, to keep.
     const carrying = sent.filter(({ url, body }) => (url + body).includes(MARK));
-    const own = new URL(sent.find(({ url }) => url.endsWith('/info'))!.url).origin;
     expect(new Set(carrying.map(({ url }) => url))).toEqual(
       new Set([`${own}/api/v1/archive/instructions/keep`]),
     );
@@ -518,7 +570,11 @@ test('a marked line in an instruction file reaches no output, model, request or 
 
     // And it is there for the one local lookup.
     const kept = await client.instructions(await idOf(store, 'mine'));
-    expect(kept.files.map(({ text }) => text)).toEqual([mine.content, `Changed ${MARK}.`]);
+    expect(kept.files.map(({ text }) => text)).toEqual([
+      mine.content,
+      `Changed ${MARK}.`,
+      deeper.content,
+    ]);
   } finally {
     spy.mockRestore();
     kingdom.stop();
