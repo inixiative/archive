@@ -57,7 +57,7 @@ Global options accepted across commands:
 
 - `archive init`: Creates `<home>` (mode `0700`) and `<home>/server.token` (mode `0600`, 32 random bytes as 64 hex characters) if absent.
 - `archive up | down | pull`: Runs the bundled `compose.yaml` under Docker Compose project `archive` with `ARCHIVE_DATA_DIR=<home>` and `ARCHIVE_VERSION=<cli version>` (or `$ARCHIVE_VERSION`). Postgres data persists in `<home>/postgres` and configuration in `<home>/config`, mounted at the same absolute path inside the container so token and credential file paths resolve identically on host and container.
-- `archive serve [--port 4700] [--hostname 127.0.0.1] [--sync]`: Runs Prisma migrations against `DATABASE_URL` and starts the HTTP server. With `--sync`, publishes queued changes every 30 seconds with exponential failure backoff (30 seconds doubling up to 30 minutes, cleared on delivery). A refused archive waits alone and retries immediately on a new revision; an unreachable or 5xx destination backs off for all its archives until due.
+- `archive serve [--port 4700] [--hostname 127.0.0.1] [--sync] [--keep-instructions]`: Runs Prisma migrations against `DATABASE_URL` and starts the HTTP server. With `--sync`, publishes queued changes every 30 seconds with exponential failure backoff (30 seconds doubling up to 30 minutes, cleared on delivery). A refused archive waits alone and retries immediately on a new revision; an unreachable or 5xx destination backs off for all its archives until due. `--keep-instructions` keeps [instruction files](#instruction-files); the bundled `compose.yaml` passes it, and a hosted Archive must not.
 - `archive update [--dry-run] [--watch]`: Updates a global Bun `@inixiative/archive` install and its local Docker Compose server to the latest npm release. `--watch` polls hourly. Refuses to run against a repo checkout or local dependency copy.
 
 ### Inspection, import, collection, and query
@@ -71,6 +71,7 @@ Global options accepted across commands:
 - `archive list [filters]`: Pages through all matching session listings.
 - `archive search --query TEXT [--remote] [--limit 100] [filters]`: Searches local chunks within the server's default 2,048-token budget (limit clamped to 100). With `--remote`, queries every configured destination (ignoring local filter flags) and returns per-destination results.
 - `archive export --id ARCHIVE_ID`: Writes the full stored `ArchiveSnapshot` JSON to stdout.
+- `archive instructions --id ARCHIVE_ID`: Writes the [instruction files](#instruction-files) that session was given, in order, as `{ type, path, hash, givenAt, text }`.
 - `archive tag --id ARCHIVE_ID [--tag TAG ...] [--untag TAG ...]`: Adds or removes manual tag edits without creating a new revision, except removing a `run:*` tag (`run:test`, `run:oracle`, or `run:foundry`), which stores a new revision without that tag so the rescued copy is what syncs onward.
 
 Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--tag T` (at most one), `--suggested T`, `--exempt exclude|include|only`, `--provider P`, `--model M`, `--effort E`, `--access-path subscription|api|unknown`.
@@ -125,6 +126,15 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 - Default history directory: `~/.claude/projects`.
 - Main session files live as `<sessionId>.jsonl`. Subagent transcripts (`<sessionId>/subagents/agent-<id>.jsonl`) are imported as distinct sessions with `sessionId` set to `<parentSessionId>/agent-<agentId>`, `rootSessionId` set to the thread ID, and `lineage` populated from `agent-<id>.meta.json` (`parentAgentId`, `agentType`, `description`, `isFork` -> `kind: 'fork'`).
 - Per-entry `model` and `effort` are extracted from assistant records. Subscription evidence comes from transcript `quotaLimits` or `~/.claude` OAuth login state (unless settings configure an API key).
+
+#### Instruction files
+
+Claude Code records the `CLAUDE.md` files it gives a session in that session's log, and deletes the log after about 30 days. This machine's own Archive keeps them, so a session can later be read beside the rules it was given.
+
+- **What is read:** The `User` and `Project` types only, from the explicit list in `src/instructions.ts`. Memory files (`AutoMem`), `CLAUDE.local.md` (`Local`), and any type Claude Code adds later are never read.
+- **What is stored:** Each version once, in `instruction_versions`, under the hash of its text, with secrets scrubbed (`@inixiative/secret-scratch`) before anything is stored. A session's list (`session_instructions`) holds the path, type, hash, and when the file was given, by the log's own record. A file that changes during a session is listed once per version. Deleting a session by any route drops its list, and a version goes when no list names it.
+- **What never leaves:** These are private notes. They are kept beside the snapshot, never in it, so they reach no entry, search, summary, suggestion, routing plan, export, published part, or other Archive. A server keeps them only when started with `--keep-instructions`, and `ArchiveClient` sends them only to a loopback address. A hosted Archive has the empty tables from the shared schema, and its `instructions/*` endpoints answer `404`.
+- **Sessions archived before:** `head` returns what a session's list was made from (`instructionsKey`). A collector compares it with each log it reads and sends the files when they differ, so sessions already stored get their lists while their logs are still on disk.
 
 ### Codex (`--source codex`)
 
@@ -286,11 +296,13 @@ All data endpoints are `POST /api/v1/archive/<action>` with `Authorization: Bear
 
 | Action | Request body | Response `data` |
 | --- | --- | --- |
-| `info` | `{}` | `{ sourceId, protocol: 2 }` |
+| `info` | `{}` | `{ sourceId, protocol: 2, keepsInstructions? }` |
 | `ingest` | `{ snapshot, previousDigest, cwd?, restore?, evidenceOnly?, nativeTranscriptDigest? }` | `{ id, digest, revision, changed, dropped? }` |
-| `head` | `{ archiveId }` | `{ id, digest, storedDigest, revision, projectId, supersededBy, evidenceKey, deleted? }` (`revision: 0` and `deleted: true` on tombstones; `404` if absent) |
+| `head` | `{ archiveId }` | `{ id, digest, storedDigest, revision, projectId, supersededBy, evidenceKey, instructionsKey, deleted? }` (`revision: 0` and `deleted: true` on tombstones; `404` if absent) |
 | `read` | `{ archiveId, revision? }` | `{ id, revision, digest, snapshot, chunks }` (`410` if compacted, `404` if absent) |
 | `read` | `{ archiveId, revision?, entries: { from, count } }` | `{ id, revision, digest, session, entries, totalEntries }`: that range of the entries and the snapshot's other fields, without chunks. The refusals are the same. An Archive from before this refuses `entries` with `400` |
+| `instructions/keep` `(--keep-instructions)` | `{ archiveId, files: [{ type, path, text, givenAt }] }` | `{ kept }` (`false` without the session). Replaces its list |
+| `instructions/read` `(--keep-instructions)` | `{ archiveId }` | `{ files: [{ type, path, hash, givenAt, text }] }` (`404` if absent) |
 | `list` | `{ ...filters, limit?, beforeId? }` (`limit` 1..100, default 20) | `{ archives, nextCursor }` |
 | `search` | `{ ...filters, query?, budget?, limit?, beforeId? }` (`budget` 16..32768, default 2048) | `{ archives, tokenCount, nextCursor }` |
 | `tag` | `{ archiveId, add?, remove? }` | `{ id, tags }` |

@@ -1,6 +1,6 @@
 {
   "name": "@inixiative/archive",
-  "version": "0.38.10",
+  "version": "0.38.11",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -44,6 +44,7 @@
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
     "@inixiative/agent-session": "^0.38.1",
+    "@inixiative/secret-scratch": "^0.1.2",
     "@inixiative/signet": "^0.38.5",
     "@prisma/client": "^6.6.0",
     "js-tiktoken": "1.0.21",

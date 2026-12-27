@@ -46,6 +46,9 @@ model Archive {
   evidence         Json?
   /// The project map the evidence was computed under; another key makes a capture recompute it.
   evidenceKey      String?
+  /// What the session's instruction list was made from (`instructionsKey`); another makes a
+  /// collector send the files again.
+  instructionsKey  String?
   /// A part: the session (archive) its routing plan cut it from. Parts are what publishes; they
   /// stay out of local search, suggestions and retention. Not a foreign key: a part outlives its
   /// deleted session, retired, until sync has deleted its copies at the destinations.
@@ -60,6 +63,7 @@ model Archive {
   routingPlan RoutingPlan?
   receipts    Receipt[]
   outbox      Outbox[]
+  instructions SessionInstruction[]
 
   @@index([projectId])
   @@index([partOf])
@@ -67,6 +71,38 @@ model Archive {
   @@index([provider])
   @@index([accessPath])
   @@map("archives")
+}
+
+/// One version of an instruction file (a `CLAUDE.md`) sessions were given, secrets scrubbed, kept
+/// once under the hash of its text and only while a session's list names it. Private notes: they
+/// stay on this machine, out of snapshots, search, summaries, routing, exports and sync. A hosted
+/// Archive has the table and nothing that writes to it.
+model InstructionVersion {
+  hash String @id
+  text String
+
+  sessions SessionInstruction[]
+
+  @@map("instruction_versions")
+}
+
+/// The instruction files a session was given, in order. A file that changed during the session is
+/// there once per version, each with when it was given.
+model SessionInstruction {
+  archiveId String
+  position  Int
+  /// Claude Code's own type: `INSTRUCTION_TYPES`.
+  type      String
+  path      String
+  hash      String
+  givenAt   DateTime
+
+  archive Archive            @relation(fields: [archiveId], references: [id], onDelete: Cascade)
+  version InstructionVersion @relation(fields: [hash], references: [hash])
+
+  @@id([archiveId, position])
+  @@index([hash])
+  @@map("session_instructions")
 }
 
 /// A session deleted here (by `delete` or retention): its key and the writer's digest, so a

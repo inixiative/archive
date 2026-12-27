@@ -1,10 +1,16 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultHome } from './agents';
-import type { ArchiveDestination, DescribedDestination, Organization } from './config';
+import {
+  type ArchiveDestination,
+  type DescribedDestination,
+  isLoopbackHost,
+  type Organization,
+} from './config';
 import type { ProjectMap } from './evidence';
 import type { ArchiveChunk, ArchiveSnapshot } from './index';
 import { archiveKey, archiveSnapshotSchema } from './index';
+import type { InstructionFile, InstructionVersion } from './instructions';
 import type { RecordPlanBody, RecordPlanResult, RoutingInput } from './route';
 import type {
   ArchiveFilter,
@@ -146,6 +152,8 @@ export class ArchiveClient {
       projectId: string | null;
       /** The project map this row's evidence was computed under. */
       evidenceKey?: string | null;
+      /** What the session's instruction list was made from (`instructionsKey`). */
+      instructionsKey?: string | null;
       /** A tombstone: the session was deleted here; `digest` is the writer's last one. */
       deleted?: true;
     }>('head', { archiveId: id }).catch((error) => {
@@ -217,6 +225,27 @@ export class ArchiveClient {
       source,
       sessionId,
       ...(modifiedAt !== undefined ? { modifiedAt } : {}),
+    });
+  }
+  /**
+   * Whether this is the machine's own Archive and it keeps instruction files. They are private
+   * notes, so nothing is ever sent to another host, whatever it answers. Asked each time: a server
+   * is updated under a running collector.
+   */
+  async keepsInstructions() {
+    if (!isLoopbackHost(new URL(this.options.url).hostname)) return false;
+    return Boolean((await this.request<{ keepsInstructions?: true }>('info')).keepsInstructions);
+  }
+  /** Keeps the instruction files a session was given, in this machine's own Archive only. */
+  async keepInstructions(id: string, files: InstructionFile[]) {
+    if (!(await this.keepsInstructions()))
+      throw new Error('Instruction files are kept only by this machine’s own Archive');
+    return this.request<{ kept: boolean }>('instructions/keep', { archiveId: id, files });
+  }
+  /** The instruction files a session was given, in order, each with its scrubbed text. */
+  instructions(id: string) {
+    return this.request<{ files: (InstructionVersion & { text: string })[] }>('instructions/read', {
+      archiveId: id,
     });
   }
   read(id: string, revision?: number) {

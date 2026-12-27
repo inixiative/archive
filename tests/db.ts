@@ -68,7 +68,7 @@ export async function freshStore(name: TestDatabase = 'main') {
   const store = new ArchiveStore(testDatabaseUrl(name));
   open.set(name, store);
   await store.db.$executeRawUnsafe(
-    'TRUNCATE "archives", "archive_tombstones", "settings", "tag_definitions", "claims" RESTART IDENTITY CASCADE',
+    'TRUNCATE "archives", "archive_tombstones", "settings", "tag_definitions", "claims", "instruction_versions" RESTART IDENTITY CASCADE',
   );
   return store;
 }
