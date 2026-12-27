@@ -53,7 +53,6 @@ import { importTranscriptFile } from './import-file';
 import { pairingRequest, pairWithKingdom, verifyKingdomDestination } from './kingdom';
 import { previewImports } from './preview';
 import { ArchiveClient, DEFAULT_URL } from './remote';
-import { startArchiveServer } from './server';
 import { runUpdate, waitWatchInterval } from './update';
 
 /** Applies pending schema migrations to the archive database. */
@@ -291,6 +290,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
   if (command === 'serve') {
     const url = databaseUrl();
     migrate(url);
+    // why: only the server needs the generated database client.
+    const { startArchiveServer } = await import('./server');
     const instance = await startArchiveServer({
       databaseUrl: url,
       token: process.env.ARCHIVE_SERVER_TOKEN ?? readToken() ?? '',

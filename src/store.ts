@@ -34,6 +34,7 @@ import {
   UNROUTED,
 } from './index';
 import { partSnapshot } from './parts';
+import { RevisionCompacted } from './revision-compacted';
 import {
   holdPersonalTalk,
   PERSONAL,
@@ -2875,7 +2876,5 @@ export type CaptureOptions = {
 export class ArchiveConflict extends Error {}
 /** A claim another writer holds, or a fulfil by a writer that does not hold the claim. */
 export class ClaimHeld extends Error {}
-/** A revision compaction removed: only the current one, and one awaiting delivery, are kept. 410. */
-export class RevisionCompacted extends Error {}
 /** Reclaiming space before compaction and tool-activity removal have finished. 409. */
 export class MaintenancePending extends Error {}

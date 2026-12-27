@@ -17,6 +17,7 @@ import {
 import { projectMapKey, projectMapSchema } from './evidence';
 import { archiveReferenceSchema, archiveSnapshotSchema, selectChunks } from './index';
 import { KingdomGrantMissing, pairedDestination, pairedLibraries } from './kingdom';
+import { RevisionCompacted } from './revision-compacted';
 import { proposedPlanSchema } from './route';
 import { CLAIM_SOURCES } from './schemas';
 import {
@@ -25,7 +26,6 @@ import {
   archiveSettingsSchema,
   ClaimHeld,
   MaintenancePending,
-  RevisionCompacted,
   tagDefinitionSchema,
 } from './store';
 import type { SuggestionResult } from './suggest';
