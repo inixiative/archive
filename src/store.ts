@@ -1,3 +1,4 @@
+import { scrubSecrets } from '@inixiative/secret-scratch';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import {
@@ -33,6 +34,7 @@ import {
   transcriptDigest,
   UNROUTED,
 } from './index';
+import { type InstructionFile, instructionFileSchema, instructionsKey } from './instructions';
 import { partSnapshot } from './parts';
 import { RevisionCompacted } from './revision-compacted';
 import {
@@ -196,6 +198,8 @@ const STORED_EVIDENCE = 'stored:';
 export const ROUTE_WINDOW_CHARS = 300_000;
 /** Advisory lock key: captures hold it shared, a settings change exclusively. */
 const SETTINGS_LOCK = 0x41524348;
+/** Advisory lock key: taken to name an instruction version, or to drop those no list names. */
+const INSTRUCTIONS_LOCK = 0x494e5354;
 
 /** A session's tags before edits: as captured, plus the run tags its identity implies. */
 const baseTags = (summary: Summary) => [
@@ -512,6 +516,7 @@ export class ArchiveStore {
         projectId: true,
         supersededBy: true,
         evidenceKey: true,
+        instructionsKey: true,
       },
     });
     if (row) return row;
@@ -525,6 +530,7 @@ export class ArchiveStore {
           projectId: tombstone.projectId,
           supersededBy: null,
           evidenceKey: null,
+          instructionsKey: null,
           deleted: true as const,
         }
       : undefined;
@@ -583,6 +589,56 @@ export class ArchiveStore {
       entries,
       totalEntries: row.totalEntries,
     };
+  }
+  /**
+   * Makes a session's instruction list what its log gives now. Secrets are scrubbed here, before
+   * anything is stored, and a version is kept under the hash of what is left. False when this
+   * Archive holds no such session.
+   */
+  async keepInstructions(id: string, input: InstructionFile[]) {
+    const files = z.array(instructionFileSchema).parse(input);
+    const versions = files.map(({ text: given, ...file }) => {
+      const { text } = scrubSecrets(given);
+      return { ...file, text, hash: digest(text) };
+    });
+    return this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext(${id}))`;
+      const archive = await tx.archive.findUnique({ where: { id }, select: { partOf: true } });
+      if (!archive || archive.partOf) return false;
+      await tx.$executeRaw`SELECT 1 FROM pg_advisory_xact_lock(${INSTRUCTIONS_LOCK})`;
+      await tx.instructionVersion.createMany({
+        data: versions.map(({ hash, text }) => ({ hash, text })),
+        skipDuplicates: true,
+      });
+      await tx.sessionInstruction.deleteMany({ where: { archiveId: id } });
+      await tx.sessionInstruction.createMany({
+        data: versions.map(({ text: _, givenAt, ...file }, position) => ({
+          archiveId: id,
+          position,
+          ...file,
+          givenAt: new Date(givenAt),
+        })),
+      });
+      await dropUnnamedVersions(tx);
+      await tx.archive.update({ where: { id }, data: { instructionsKey: instructionsKey(files) } });
+      return true;
+    });
+  }
+  /** The instruction files a session was given, in order, scrubbed. Undefined without the session. */
+  async instructions(id: string) {
+    const archive = await this.db.archive.findUnique({
+      where: { id },
+      select: {
+        instructions: { orderBy: { position: 'asc' }, include: { version: true } },
+      },
+    });
+    return archive?.instructions.map(({ type, path, hash, givenAt, version }) => ({
+      type,
+      path,
+      hash,
+      givenAt: givenAt.getTime(),
+      text: version.text,
+    }));
   }
   /**
    * One page of archive metadata, newest first, read from the database in batches. Tags are the
@@ -1241,6 +1297,7 @@ export class ArchiveStore {
         data: { pending: { push: held.map((r) => r.destination) } },
       });
       await tx.archive.delete({ where: { id } });
+      await dropUnnamedVersions(tx);
       return true;
     }
   }
@@ -1492,6 +1549,7 @@ export class ArchiveStore {
         await this.prune(now);
         await this.compact();
         await this.removeRunSessions();
+        await this.db.$transaction(dropUnnamedVersions);
         await this.removePastToolActivity();
         await this.fillStoredEvidence();
         if (!this.stopping) await this.ensureSearchIndex();
@@ -2985,6 +3043,12 @@ async function writeRevision(
     });
   if (oldRevision !== undefined) await dropRevision(tx, id, oldRevision);
 }
+
+/** Deletes the instruction versions no session's list names any more. */
+const dropUnnamedVersions = async (tx: Prisma.TransactionClient) => {
+  await tx.$executeRaw`SELECT 1 FROM pg_advisory_xact_lock(${INSTRUCTIONS_LOCK})`;
+  await tx.instructionVersion.deleteMany({ where: { sessions: { none: {} } } });
+};
 
 const dropRevision = (
   db: Prisma.TransactionClient | PrismaClient,

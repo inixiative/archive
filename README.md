@@ -36,7 +36,7 @@ archive up
 
 `archive up` initializes `~/.local/share/archive/server.token` (mode `0600`, 64 hex characters) if absent, then starts the bundled `compose.yaml` (Docker Compose project `archive`) using the published `ghcr.io/inixiative/archive` image tagged with the CLI's own version (`0.38.2`). HTTP binds to loopback `127.0.0.1:4700` and Postgres (`pgvector/pgvector:pg17`) binds to `127.0.0.1:6132`. Stop the local stack with `archive down`.
 
-Only the server connects to Postgres. Data commands (`import`, `collect`, `repair`, `list`, `search`, `export`, `tag`, `tags`, `settings`, `maintenance`, `route`, `routes`, `sync`, `suggest`, and `pair` for the local `sourceId`) talk to it over HTTP at `--url` (default `http://127.0.0.1:4700`) with the bearer token from `--token-file` (default `~/.local/share/archive/server.token`) or `ARCHIVE_TOKEN`. Local configuration and lifecycle commands (`init`, `up`, `down`, `pull`, `update`, `preview`, `agents`, `organizations`, `connect`, `publish`, `cleanup`, `personal-spans`) act directly on host files or Docker Compose, and `search --remote` queries configured destinations directly.
+Only the server connects to Postgres. Data commands (`import`, `collect`, `repair`, `list`, `search`, `export`, `instructions`, `tag`, `tags`, `settings`, `maintenance`, `route`, `routes`, `sync`, `suggest`, and `pair` for the local `sourceId`) talk to it over HTTP at `--url` (default `http://127.0.0.1:4700`) with the bearer token from `--token-file` (default `~/.local/share/archive/server.token`) or `ARCHIVE_TOKEN`. Local configuration and lifecycle commands (`init`, `up`, `down`, `pull`, `update`, `preview`, `agents`, `organizations`, `connect`, `publish`, `cleanup`, `personal-spans`) act directly on host files or Docker Compose, and `search --remote` queries configured destinations directly.
 
 Preview a harness history directory before importing, capture sessions into a project, and query them:
 
@@ -275,7 +275,7 @@ const instance = await startArchiveServer({
 await instance.close();
 ```
 
-To mount the Archive routes inside an existing HTTP server, create a `new ArchiveStore(databaseUrl)` (`@inixiative/archive/store`) and pass it to `createArchiveHandler(store, token)` (`@inixiative/archive/server`) for the 26 core endpoints, or `createArchiveHandler(store, token, { destinationsFile, kingdomDirectory })` to also enable the 11 config-backed routing, organization, and destination endpoints. All 37 `POST /api/v1/archive/<action>` endpoints (plus unauthenticated `GET /health`) are documented in [HTTP API](./docs/REFERENCE.md#http-api).
+To mount the Archive routes inside an existing HTTP server, create a `new ArchiveStore(databaseUrl)` (`@inixiative/archive/store`) and pass it to `createArchiveHandler(store, token)` (`@inixiative/archive/server`) for the 26 core endpoints, or `createArchiveHandler(store, token, { destinationsFile, kingdomDirectory })` to also enable the 11 config-backed routing, organization, and destination endpoints. With `keepInstructions: true` it also keeps [instruction files](./docs/REFERENCE.md#instruction-files), for a machine's own Archive only (2 endpoints). All 39 `POST /api/v1/archive/<action>` endpoints (plus unauthenticated `GET /health`) are documented in [HTTP API](./docs/REFERENCE.md#http-api).
 
 ## Self-hosting
 
@@ -289,7 +289,7 @@ Every deployment runs the multi-arch (`amd64` and `arm64`) OCI image `ghcr.io/in
 ## Scope and limits
 
 - **Public records only:** Archive extracts visible text, events, and tool records (when enabled). Private reasoning blocks and unsupported binary attachments are excluded; each snapshot records explicit `coverage` omissions.
-- **No automatic secret scrubber on raw capture:** Raw local captures keep public transcript content verbatim. Redaction runs during routing planning before parts publish to an organization.
+- **No automatic secret scrubber on raw capture:** Raw local captures keep public transcript content verbatim. Redaction runs during routing planning before parts publish to an organization. [Instruction files](./docs/REFERENCE.md#instruction-files) (`CLAUDE.md`) are the exception: scrubbed before they are stored, and kept on this machine only.
 - **One-way sync:** Sync publishes local parts to configured destinations; it does not pull or mirror remote sessions back into the local database. Remote deletion runs only when `cleanup` is set to `leaked` or `all` (`off` by default).
 - **Search budgets and remote queries:** `search` enforces `budget` (16 to 32,768 `cl100k_base` tokens, default 2,048) across the returned response. `archive search --remote` queries every configured destination and labels each response by destination.
 - **Removed destinations retain prior copies:** Removing a destination stops future sync; previously delivered copies remain at that destination under its own ownership boundary until deleted there.

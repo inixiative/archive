@@ -27,6 +27,7 @@ import {
   snapshotDigest,
   UNROUTED,
 } from './index';
+import { type InstructionFile, instructionsKey } from './instructions';
 import type { ArchiveClient } from './remote';
 import { attributeT3Requests } from './t3Requests';
 import { type AtlasFileConcepts, atlasTags, provenanceReferences } from './tags';
@@ -435,6 +436,9 @@ export function routeSession(
 export type ArchiveWriter = Pick<ArchiveClient, 'sourceId' | 'head' | 'capture' | 'claimState'> & {
   /** The project map the server computes evidence under: a row computed under another is re-sent. */
   projectMapKey?: () => Promise<string | null>;
+  /** Absent, or false, where instruction files are not kept: then none are read. */
+  keepsInstructions?: ArchiveClient['keepsInstructions'];
+  keepInstructions?: (id: string, files: InstructionFile[]) => Promise<unknown>;
   /** Needed only by a repair, to tell a collided row from one routed elsewhere. */
   read?: (id: string) => Promise<{ snapshot: Pick<ArchiveSnapshot, 'entries'> } | undefined>;
 };
@@ -630,7 +634,16 @@ export async function collectSessionsForPeers(
   const filters = options.filters ?? {};
   const projects = (options.projects ?? peers).filter((collector) => !collector.catchAll);
   const cache: CollectorCache = options.cache ?? new Map();
-  const routing = JSON.stringify([sourceId, options.only ?? null, peers, filters, projects]);
+  const keepsInstructions = (await archive.keepsInstructions?.()) ?? false;
+  // An Archive that starts keeping instructions has every transcript read again.
+  const routing = JSON.stringify([
+    sourceId,
+    options.only ?? null,
+    peers,
+    filters,
+    projects,
+    keepsInstructions,
+  ]);
   const results = peers.map(() => emptyResult(options.repair));
   // Every file settles once: its collector counts the outcome, every other peer counts it skipped.
   const settle = (collector: number | undefined, outcome: Outcome | 'imported') => {
@@ -743,10 +756,12 @@ export async function collectSessionsForPeers(
       }
       if (meta.sessionId && (await claimed(meta.sessionId, meta))) continue;
       const queued: QueuedPrompt[] = [];
+      const instructions: InstructionFile[] = [];
       let snapshot: ReturnType<typeof importTranscriptFile>;
       try {
         snapshot = importTranscriptFile(file, {
           queued,
+          ...(keepsInstructions ? { instructions } : {}),
           source: config.source,
           sourceId,
           projectId: config.projectId,
@@ -812,6 +827,13 @@ export async function collectSessionsForPeers(
       }
       const id = archiveKey(snapshot);
       const old = await archive.head(id);
+      // Beside the capture, never in it: a snapshot travels, and these files stay on this machine.
+      const keepInstructions = async () => {
+        // None clears the list of a row another transcript held.
+        if (!keepsInstructions || (!instructions.length && !old?.instructionsKey)) return;
+        if (old?.instructionsKey !== instructionsKey(instructions))
+          await archive.keepInstructions?.(id, instructions);
+      };
       // A session belongs to one project; only one the catch-all held moves to its routed project.
       // A tombstone holds no project: a session deleted here comes back under today's routing.
       const moved =
@@ -821,6 +843,7 @@ export async function collectSessionsForPeers(
         // project is sent again, which recomputes the evidence and changes nothing else.
         if (mapKey && old.evidenceKey !== mapKey)
           await archive.capture(snapshot, { cwd, evidenceOnly: true });
+        await keepInstructions();
         settle(collector, 'held');
         result.heldBy.push({ file, projectId: old.projectId! });
         remember('held', meta);
@@ -838,9 +861,10 @@ export async function collectSessionsForPeers(
         continue;
       }
       // Unchanged, unless its evidence predates the server's project map (a new worktree or project).
-      if (old?.digest === digest && (old.deleted || !mapKey || old.evidenceKey === mapKey))
+      if (old?.digest === digest && (old.deleted || !mapKey || old.evidenceKey === mapKey)) {
+        if (!old.deleted) await keepInstructions();
         settle(collector, 'unchanged');
-      else {
+      } else {
         try {
           const captured = await archive.capture(snapshot, {
             cwd,
@@ -852,6 +876,7 @@ export async function collectSessionsForPeers(
             continue;
           }
           digest = captured.digest;
+          await keepInstructions();
           settle(collector, captured.changed ? 'imported' : 'unchanged');
           if (captured.changed)
             result.repaired?.push({

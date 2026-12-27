@@ -4,6 +4,7 @@ import {
   type ArchiveSnapshot,
   archiveSnapshotSchema,
 } from './index';
+import { addInstructions, type InstructionFile } from './instructions';
 import { personToolResults } from './tool-activity';
 
 /** A transcript that names its session but holds no turns: nothing to capture, not a failure. */
@@ -26,6 +27,8 @@ export type QueuedPrompt = {
 export interface ImportOptions {
   /** Collector-only candidates. Without `human`, a queued attachment does not establish who wrote it. */
   queued?: QueuedPrompt[];
+  /** Filled with the instruction files the session was given, which never enter the snapshot. */
+  instructions?: InstructionFile[];
   source: TranscriptSource;
   sourceId: string;
   sessionId?: string;
@@ -322,6 +325,7 @@ export function importTranscriptLines(
           rootSessionId: row.sessionId,
         };
     }
+    if (options.instructions && id) addInstructions(options.instructions, row);
     if (options.source === 'codex' && row.type === 'turn_context')
       turn = { model: text(row.payload?.model), effort: text(row.payload?.effort) };
     const producer =

@@ -50,6 +50,7 @@ import {
 import { stampedRun } from './exemption';
 import { isTranscriptSource, type TranscriptSource } from './import';
 import { importTranscriptFile } from './import-file';
+import type { InstructionFile } from './instructions';
 import { pairingRequest, pairWithKingdom, verifyKingdomDestination } from './kingdom';
 import { previewImports } from './preview';
 import { ArchiveClient, DEFAULT_URL } from './remote';
@@ -136,6 +137,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
       hostname: { type: 'string', default: '127.0.0.1' },
       watch: { type: 'boolean', default: false },
       sync: { type: 'boolean', default: false },
+      'keep-instructions': { type: 'boolean', default: false },
       remote: { type: 'boolean', default: false },
       yes: { type: 'boolean', default: false },
       help: { type: 'boolean' },
@@ -177,16 +179,17 @@ export async function runCli(args = Bun.argv.slice(2)) {
   const command = positionals[0];
   if (v.help || !command) {
     process.stdout.write(
-      'Archive: init | up | down | pull | update | serve | connect (setup) | preview | import | collect | repair | list | export | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
+      'Archive: init | up | down | pull | update | serve | connect (setup) | preview | import | collect | repair | list | export | instructions | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
         'up | down | pull   (the local Archive: bundled compose.yaml with Postgres, data in --home)\n' +
         'update [--dry-run] [--watch]   (update a global Bun Archive install and its local Docker server to the latest npm release; --watch wakes hourly)\n' +
-        'serve [--port 4700 --hostname 127.0.0.1] [--sync]   (DATABASE_URL; token from ARCHIVE_SERVER_TOKEN or --token-file)\n' +
+        "serve [--port 4700 --hostname 127.0.0.1] [--sync] [--keep-instructions]   (DATABASE_URL; token from ARCHIVE_SERVER_TOKEN or --token-file; --keep-instructions is for this machine's own Archive, never a hosted one)\n" +
         'import --file PATH --source codex|claude-code|muse|antigravity|chatgpt --project-id ID [--tag TAG]\n' +
         'collect --directory HISTORY --source codex|claude-code|muse|antigravity (--project-root CWD [--project-root ...] --project-id ID [--worktrees] [--subdirectories] | --catch-all) [--include GLOB ...] [--exclude GLOB ...] [--atlas] [--watch]\n' +
         'collect [--watch]   (every collector agents.json declares, in one process: one walk per history directory, each session to the collector it routes to; agents.json is re-read each scan)\n' +
         'collect --agent NAME [--watch]   (one collector from agents.json, routed against the others, re-read each scan)\n' +
         'repair [--agent NAME]   (every collector once, from the transcripts still on disk: re-captures each session as it routes now, taking over one another project holds only when that row holds another transcript, and reports every session re-imported or refused)\n' +
         'list | search --query TEXT [--remote]   [--project-id ID] [--source S] [--tag T] [--suggested T] [--exempt exclude|include|only] [--provider P] [--model M] [--effort E] [--access-path subscription|api|unknown]\n' +
+        'instructions --id ID   (the CLAUDE.md files that Claude Code session was given, secrets scrubbed; kept on this machine only)\n' +
         'export --id ID | tag --id ID [--tag TAG ...] [--untag TAG ...]\n' +
         'tags list | tags define --tag TAG [--description TEXT] | tags remove --tag TAG   (the category tags the archive offers)\n' +
         'suggest [--limit N] [--batch 8] [--concurrency 2] [--model claude-haiku-5-5] [--refresh]   (tag suggestions on the Claude subscription; test and Oracle runs are exempt)\n' +
@@ -297,7 +300,11 @@ export async function runCli(args = Bun.argv.slice(2)) {
       token: process.env.ARCHIVE_SERVER_TOKEN ?? readToken() ?? '',
       port: Number(v.port ?? process.env.PORT ?? 4700),
       hostname: v.hostname,
-      config: { destinationsFile: config, kingdomDirectory: kingdomDirectory(home) },
+      config: {
+        destinationsFile: config,
+        kingdomDirectory: kingdomDirectory(home),
+        keepInstructions: v['keep-instructions'],
+      },
     });
     output({ listening: instance.server.url.href, sync: v.sync });
     let stopped = false;
@@ -763,6 +770,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         'Import requires --file, --source codex|claude-code|muse|antigravity|chatgpt and --project-id',
       );
     const sourceId = await archive.sourceId();
+    const instructions: InstructionFile[] = [];
     const snapshot =
       v.source === 'chatgpt'
         ? importChatGPTThread(JSON.parse(readFileSync(v.file, 'utf8')), {
@@ -776,6 +784,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
             projectId: v['project-id'],
             sessionId: v['session-id'],
             title: v.title,
+            instructions,
           });
     const run = stampedRun();
     snapshot.tags = [...new Set([...(run ? [run] : []), ...(v.tag ?? [])])];
@@ -783,8 +792,11 @@ export async function runCli(args = Bun.argv.slice(2)) {
       v.source === 'chatgpt'
         ? undefined
         : sessionMetadata(v.file, v.source as TranscriptSource)?.cwd;
+    const captured = await archive.capture(snapshot, cwd ? { cwd } : {});
+    if (instructions.length && (await archive.keepsInstructions()))
+      await archive.keepInstructions(captured.id, instructions);
     output({
-      ...(await archive.capture(snapshot, cwd ? { cwd } : {})),
+      ...captured,
       entries: snapshot.entries.length,
       coverage: snapshot.coverage,
     });
@@ -918,6 +930,9 @@ export async function runCli(args = Bun.argv.slice(2)) {
       .map((c) => ({ collector: c.name, ...results.get(c.name)! }));
     if (failures.length || repaired.some((result) => result.failed)) process.exitCode = 1;
     output(repaired);
+  } else if (command === 'instructions') {
+    if (!v.id) throw new Error('Valid --id required');
+    output((await archive.instructions(v.id)).files);
   } else if (command === 'search')
     output(
       await archive.search({

@@ -16,6 +16,7 @@ import {
 } from './config';
 import { projectMapKey, projectMapSchema } from './evidence';
 import { archiveReferenceSchema, archiveSnapshotSchema, selectChunks } from './index';
+import { instructionFileSchema } from './instructions';
 import { KingdomGrantMissing, pairedDestination, pairedLibraries } from './kingdom';
 import { RevisionCompacted } from './revision-compacted';
 import { proposedPlanSchema } from './route';
@@ -79,6 +80,10 @@ const readSchema = z.strictObject({
       count: z.number().int().positive().max(50_000),
     })
     .optional(),
+});
+const instructionsReadSchema = z.strictObject({ archiveId });
+const instructionsKeepSchema = instructionsReadSchema.extend({
+  files: z.array(instructionFileSchema).max(10_000),
 });
 const tagSchema = z.strictObject({
   archiveId,
@@ -151,7 +156,12 @@ const kingdomRouteSchema = kingdomDestinationSchema.pick({
 });
 
 /** Where the server finds its destinations and the Signets `pair` collected. */
-export type ArchiveServerConfig = { destinationsFile: string; kingdomDirectory: string };
+export type ArchiveServerConfig = {
+  destinationsFile: string;
+  kingdomDirectory: string;
+  /** Keep the instruction files sessions were given: this machine's own Archive, never a hosted one. */
+  keepInstructions?: boolean;
+};
 
 /** One deployment, one ownership boundary. No shared cross-tenant database or admin API. */
 export function createArchiveHandler(
@@ -202,7 +212,13 @@ export function createArchiveHandler(
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (path === '/api/v1/archive/info') {
         z.strictObject({}).parse(body);
-        return json({ data: { sourceId: await store.sourceId(), protocol: 2 } });
+        return json({
+          data: {
+            sourceId: await store.sourceId(),
+            protocol: 2,
+            ...(config?.keepInstructions ? { keepsInstructions: true } : {}),
+          },
+        });
       }
       if (path === '/api/v1/archive/ingest') {
         const { snapshot, previousDigest, cwd, restore, evidenceOnly, nativeTranscriptDigest } =
@@ -234,6 +250,14 @@ export function createArchiveHandler(
           ? await store.readEntries(id, entries, revision)
           : await store.read(id, revision);
         return archive ? json({ data: archive }) : json({ error: 'Archive unavailable' }, 404);
+      }
+      if (config?.keepInstructions && path === '/api/v1/archive/instructions/keep') {
+        const { archiveId: id, files } = instructionsKeepSchema.parse(body);
+        return json({ data: { kept: await store.keepInstructions(id, files) } });
+      }
+      if (config?.keepInstructions && path === '/api/v1/archive/instructions/read') {
+        const files = await store.instructions(instructionsReadSchema.parse(body).archiveId);
+        return files ? json({ data: { files } }) : json({ error: 'Archive unavailable' }, 404);
       }
       if (path === '/api/v1/archive/list') {
         const { limit, beforeId, ...filter } = listSchema.parse(body);
