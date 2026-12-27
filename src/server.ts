@@ -70,7 +70,16 @@ const searchSchema = z.strictObject({
   query: z.string().max(1000).default(''),
   budget: z.number().int().min(16).max(32768).default(2048),
 });
-const readSchema = z.strictObject({ archiveId, revision: z.number().int().positive().optional() });
+const readSchema = z.strictObject({
+  archiveId,
+  revision: z.number().int().positive().optional(),
+  entries: z
+    .strictObject({
+      from: z.number().int().nonnegative().max(50_000),
+      count: z.number().int().positive().max(50_000),
+    })
+    .optional(),
+});
 const tagSchema = z.strictObject({
   archiveId,
   add: z.array(z.string()).max(100).optional(),
@@ -86,6 +95,7 @@ const suggestionRecordSchema = z.strictObject({ results: z.array(z.unknown()).ma
 const routingInputSchema = z.strictObject({ archiveId });
 const routingInputBodySchema = routingInputSchema.extend({
   key: z.string().min(1).max(128).optional(),
+  checked: z.string().min(1).max(64).optional(),
 });
 const recordPlanSchema = z.strictObject({
   archiveId,
@@ -107,6 +117,7 @@ const routingDueSchema = z.strictObject({
   unplanned: z.boolean().optional(),
   withoutParents: z.boolean().optional(),
   planKey: z.string().min(1).max(128).optional(),
+  checked: z.string().min(1).max(64).optional(),
 });
 const routingPlansSchema = z.strictObject({
   all: z.boolean().optional(),
@@ -218,8 +229,10 @@ export function createArchiveHandler(
         return head ? json({ data: head }) : json({ error: 'Archive unavailable' }, 404);
       }
       if (path === '/api/v1/archive/read') {
-        const input = readSchema.parse(body),
-          archive = await store.read(input.archiveId, input.revision);
+        const { archiveId: id, revision, entries } = readSchema.parse(body);
+        const archive = entries
+          ? await store.readEntries(id, entries, revision)
+          : await store.read(id, revision);
         return archive ? json({ data: archive }) : json({ error: 'Archive unavailable' }, 404);
       }
       if (path === '/api/v1/archive/list') {
@@ -344,6 +357,7 @@ export function createArchiveHandler(
               input.archiveId,
               readRouting(config.destinationsFile),
               input.key,
+              input.checked,
             );
           })(),
         });

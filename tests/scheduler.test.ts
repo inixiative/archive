@@ -4,10 +4,13 @@ import type { Routing } from '../src/config';
 import { type ArchiveEntry, archiveSnapshotSchema } from '../src/index';
 import {
   FAILED_CALL_TRIES,
+  type ProposedPlan,
   type RoutingArchive,
   routeKey,
   runBackfill,
   runRouting,
+  type StoredPlan,
+  sensitivityKey,
 } from '../src/route';
 import type { SuggestModel } from '../src/suggest';
 import { freshStore } from './db';
@@ -395,7 +398,7 @@ const retrySetup = async () => {
   await store.setProjectMap(map);
   const clock = { now: 1_800_000_000_000 };
   const archive: RoutingArchive = {
-    routingInput: (b) => store.routingInput(b.archiveId, routing, b.key),
+    routingInput: (b) => store.routingInput(b.archiveId, routing, b.key, b.checked),
     recordPlan: (b) => store.recordPlan(b, routing, clock.now),
     routingDue: (b) => store.routingDue({ ...b, now: clock.now }),
   };
@@ -572,7 +575,7 @@ test('a decision whose call failed is still owed, and applies at the next try, b
   expect(seen).toEqual(['E0', 'E3', 'E1', 'E2']);
 });
 
-test('a re-plan refused after a failed call stops as any other does: new entries alone are planned', async () => {
+test('a re-plan refused after a failed call stops as any other does, until new entries come', async () => {
   const { store, archive, nextHour, long, seen, next, down } = await replanSetup(3);
   await runRouting(archive, down);
   nextHour();
@@ -587,5 +590,154 @@ test('a re-plan refused after a failed call stops as any other does: new entries
     { cwd: '/w/template' },
   );
   expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1 });
-  expect(seen).toEqual(['E0', 'E3']);
+  // The old plan was checked for another model, so its work is re-planned whole, not from E3.
+  expect(seen).toEqual(['E0', 'E0']);
+});
+
+/** A store and planner whose answers a test sets, for plans made with and without the pass. */
+const uncheckedSetup = async () => {
+  const store = await freshStore();
+  await store.setProjectMap(map);
+  const archive: RoutingArchive = {
+    routingInput: (b) => store.routingInput(b.archiveId, routing, b.key, b.checked),
+    recordPlan: (b) => store.recordPlan(b, routing),
+    routingDue: (b) => store.routingDue(b),
+  };
+  const due = async (pass = true) =>
+    (
+      await store.routingDue({
+        limit: 10,
+        planKey: routeKey(model.model),
+        ...(pass ? { checked: sensitivityKey(model.model) } : {}),
+      })
+    ).map((d) => d.reason);
+  const row = (archiveId: string) =>
+    store.db.routingPlan.findUniqueOrThrow({ where: { archiveId } });
+  const plan = async (archiveId: string) => (await row(archiveId)).plan as StoredPlan;
+  const answering = (proposal: Partial<ProposedPlan>): SuggestModel => ({
+    ...model,
+    decide: async ({ key }) => ({
+      content: key === 'archive-sensitivity' ? CLEAN_CHECK : JSON.stringify(proposal),
+    }),
+  });
+  return { store, archive, due, row, plan, answering };
+};
+
+test('work the sensitivity pass never checked is due, and re-planned from the first entry until it is', async () => {
+  const { store, archive, due, plan } = await uncheckedSetup();
+  const { id } = await store.capture(session('unchecked', 2), { cwd: '/w/template' });
+  await runRouting(archive, model, { sensitivity: false });
+  const [part] = await store.list({ exempt: 'include', parts: 'only' });
+  expect(await store.sensitivityChecked(part!.id)).toBe(false);
+  // A run without the pass can't check it, so it isn't due there.
+  expect(await due(false)).toEqual([]);
+  expect(await due()).toEqual(['unchecked']);
+  // New entries alone would leave the first ones unchecked: the whole session is planned again.
+  await store.capture({ ...session('unchecked', 4), capturedAt: 4 }, { cwd: '/w/template' });
+  const seen: string[] = [];
+  const watched: SuggestModel = {
+    ...model,
+    decide: async (request) => {
+      if (request.key === 'archive-route')
+        seen.push(request.input.match(/## New entries \((E\d+–E\d+)/)![1]!);
+      return model.decide(request);
+    },
+  };
+  expect(await runRouting(archive, watched)).toMatchObject({ due: 1, valid: 1 });
+  expect(seen).toEqual(['E0–E3']);
+  expect((await plan(id)).checked).toBe(sensitivityKey(model.model));
+  expect(await store.sensitivityChecked(part!.id)).toBe(true);
+  expect(await due()).toEqual([]);
+});
+
+test('a run without the pass leaves a part-built re-plan of unchecked work to go on', async () => {
+  const { store, archive, due, plan } = await uncheckedSetup();
+  const long = session('part-built', 2);
+  long.entries[0]!.text = 'first window words '.repeat(11_000);
+  long.entries[1]!.text = 'second window words '.repeat(11_000);
+  const { id } = await store.capture(long, { cwd: '/w/template' });
+  await runRouting(archive, model, { sensitivity: false, windowsPerPass: 2 });
+  // The first window is re-planned and checked, then a run without the pass comes between.
+  await runRouting(archive, model);
+  expect(await runRouting(archive, model, { sensitivity: false })).toMatchObject({ calls: 0 });
+  await runRouting(archive, model);
+  expect((await plan(id)).checked).toBe(sensitivityKey(model.model));
+  expect(await due()).toEqual([]);
+});
+
+test('an unchecked plan with nothing to publish is left alone', async () => {
+  const { store, archive, due } = await uncheckedSetup();
+  const { id } = await store.capture(session('kept', 2), { cwd: '/w/template' });
+  await runRouting(archive, model, { sensitivity: false });
+  await store.tag(id, { add: ['route:personal'] });
+  await runRouting(archive, model, { sensitivity: false });
+  expect(await due()).toEqual([]);
+});
+
+test('re-planning unchecked work keeps or widens every hold, and never drops one', async () => {
+  const { store, archive, due, row, plan, answering } = await uncheckedSetup();
+  const { id } = await store.capture(session('holds', 6), { cwd: '/w/template' });
+  const work = (from: number, to: number) => ({ from, to, organizations: ['inixiative'] });
+  // E0 sensitive, E1 held for review (its redaction doesn't match), E2–E5 work.
+  const first = answering({
+    parts: [{ from: 0, to: 0, organizations: [], sensitive: true }, work(1, 1), work(2, 5)],
+    prune: [{ entry: 3 }],
+    redactions: [
+      { entry: 1, text: 'not in the entry', reason: 'secret' },
+      { entry: 4, text: 'turn 4', reason: 'secret' },
+    ],
+  });
+  await runRouting(archive, first, { sensitivity: false });
+  const before = await plan(id);
+  expect(before).toMatchObject({ sensitive: ['holds-0'], heldForReview: ['holds-1'] });
+
+  // A re-plan that routes over a hold is refused: the old plan stands, and a person decides.
+  expect(await runRouting(archive, answering({ parts: [work(0, 5)] }))).toMatchObject({ held: 1 });
+  expect(await plan(id)).toEqual(before);
+  expect(await due()).toEqual([]);
+  expect((await store.routingPlans({ limit: 10 })).map((p) => p.archiveId)).toContain(id);
+
+  // New entries bring it back. This time the planner works around the holds, and holds E5 too.
+  await store.capture({ ...session('holds', 7), capturedAt: 7 }, { cwd: '/w/template' });
+  const around = answering({
+    parts: [
+      { from: 0, to: 1, organizations: [] },
+      work(2, 4),
+      { from: 5, to: 5, organizations: [], sensitive: true },
+      work(6, 6),
+    ],
+  });
+  expect(await runRouting(archive, around)).toMatchObject({ valid: 1 });
+  const after = await plan(id);
+  expect(after.checked).toBe(sensitivityKey(model.model));
+  expect(after.sensitive).toEqual(['holds-0', 'holds-5']);
+  expect(after.heldForReview).toEqual(before.heldForReview);
+  expect(after.redactions).toEqual(before.redactions);
+  expect(after.prune).toEqual(before.prune);
+  expect((await row(id)).status).toBe('valid');
+  const parts = await store.list({ exempt: 'include', parts: 'only' });
+  const texts = (await Promise.all(parts.map((p) => store.read(p.id)))).flatMap((p) =>
+    p!.snapshot.entries.map((e) => e.text),
+  );
+  expect(texts.sort()).toEqual(['[redacted: secret]', 'turn 2', 'turn 6'].sort());
+  expect(await due()).toEqual([]);
+});
+
+test('a call that fails midway through re-planning unchecked work leaves it to go on, still unsent', async () => {
+  const { store, archive, clock, nextHour, failing, row, parts } = await retrySetup();
+  const long = session('unchecked-midway', 2);
+  long.entries[0]!.text = 'first window words '.repeat(11_000);
+  long.entries[1]!.text = 'second window words '.repeat(11_000);
+  const { id } = await store.capture(long, { cwd: '/w/template' });
+  await runRouting(archive, model, { sensitivity: false, windowsPerPass: 2 });
+  await runRouting(archive, model);
+  await runRouting(archive, failing);
+  const [part] = await parts();
+  expect(await store.sensitivityChecked(part!.id)).toBe(false);
+  clock.now += 60_000;
+  expect(await runRouting(archive, model)).toMatchObject({ due: 0 });
+  nextHour();
+  expect(await runRouting(archive, model)).toMatchObject({ due: 1, valid: 1, calls: 2 });
+  expect(await row(id)).toMatchObject({ status: 'valid', rebuild: null });
+  expect(await store.sensitivityChecked((await parts())[0]!.id)).toBe(true);
 });

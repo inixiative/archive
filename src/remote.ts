@@ -11,6 +11,7 @@ import type {
   ArchiveSettings,
   ClaimSource,
   ClaimState,
+  EntryRange,
   TagDefinition,
 } from './schemas';
 import type { SuggestionDue, SuggestionResult } from './suggest';
@@ -79,6 +80,13 @@ export class ArchiveRequestError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+
+/** This Archive is older than reading a range of entries: only a whole `read` works on it. */
+export class ArchiveRangeUnsupported extends Error {
+  constructor() {
+    super('This Archive cannot read a range of entries; update it');
   }
 }
 
@@ -223,6 +231,25 @@ export class ArchiveClient {
       throw error;
     });
   }
+  /** A range of a session's entries beside its other fields: what `read` gives, without chunks. */
+  async readEntries(id: string, entries: EntryRange, revision?: number) {
+    const page = await this.request<{
+      id: string;
+      revision: number;
+      digest: string;
+      session: Omit<ArchiveSnapshot, 'entries'>;
+      entries: ArchiveSnapshot['entries'];
+      totalEntries: number;
+    }>('read', { archiveId: id, entries, ...(revision ? { revision } : {}) }).catch((error) => {
+      if (!(error instanceof ArchiveRequestError)) throw error;
+      if (error.status === 404) return undefined;
+      // An Archive from before ranges refuses the field it does not know.
+      if (error.status === 400) throw new ArchiveRangeUnsupported();
+      throw error;
+    });
+    if (page && page.totalEntries === undefined) throw new ArchiveRangeUnsupported();
+    return page;
+  }
   /** Every listing matching the filter, following cursors. */
   async list(filter: ArchiveFilter = {}) {
     const archives: ArchiveListing[] = [];
@@ -260,7 +287,7 @@ export class ArchiveClient {
     return this.request<ArchiveSettings>('settings/read');
   }
   /** What the routing planner reads for one session (the delta since its plan, with context). */
-  routingInput(body: { archiveId: string; key?: string }) {
+  routingInput(body: { archiveId: string; key?: string; checked?: string }) {
     return this.request<RoutingInput>('routing/input', body, { timeoutMs: 120_000 });
   }
   /** Sessions due for a routing plan, in the order to plan them. */
@@ -269,6 +296,7 @@ export class ArchiveClient {
     unplanned?: boolean;
     withoutParents?: boolean;
     planKey?: string;
+    checked?: string;
   }) {
     return (
       await this.request<{ due: { archiveId: string; reason: string; depth?: number }[] }>(

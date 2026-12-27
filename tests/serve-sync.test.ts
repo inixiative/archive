@@ -91,18 +91,25 @@ test('serve --sync publishes what it receives to its destinations from the same 
     await post('projects/set', { projects: [{ projectId: 'inixiative', roots: ['/w'] }] });
     const ingested = await post('ingest', { snapshot, previousDigest: null, cwd: '/w' });
     // Nothing publishes until the session is planned: the plan goes through the same server.
-    const input = await post('routing/input', { archiveId: ingested.id });
-    const recorded = await post('routing/record', {
-      archiveId: ingested.id,
-      digest: input.digest,
-      through: input.through,
-      key: 'k',
-      by: 'test',
-      // Checked by the sensitivity pass, or it would never publish.
-      checked: sensitivityKey('test'),
-      proposal: { parts: [{ from: 0, to: 0, organizations: ['inixiative'] }] },
-    });
-    expect(recorded.status).toBe('valid');
+    const checked = sensitivityKey('test');
+    const plan = async (pass: { checked?: string }) => {
+      const input = await post('routing/input', { archiveId: ingested.id, key: 'k', ...pass });
+      const recorded = await post('routing/record', {
+        archiveId: ingested.id,
+        digest: input.digest,
+        through: input.through,
+        key: 'k',
+        by: 'test',
+        ...pass,
+        proposal: { parts: [{ from: 0, to: 0, organizations: ['inixiative'] }] },
+      });
+      expect(recorded.status).toBe('valid');
+    };
+    // Planned without the sensitivity pass it would never publish, so it is due for one.
+    await plan({});
+    const { due } = await post('routing/due', { planKey: 'k', checked });
+    expect(due).toContainEqual({ archiveId: ingested.id, reason: 'unchecked', depth: 0 });
+    await plan({ checked });
     const deadline = Date.now() + 40_000;
     const published = async () =>
       (await hosted.store.list()).map((a) => a.sessionId).includes(`${sessionId}#part-e`);

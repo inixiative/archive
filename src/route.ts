@@ -711,9 +711,22 @@ export function planReach(plan: StoredPlan, entries: Pick<ArchiveEntry, 'id'>[],
   return reach;
 }
 
+/**
+ * Whether a plan routes work that the sensitivity pass `checked` names never read. Its parts can't
+ * publish, and no delta can check the windows before it: only a re-plan from the first entry does.
+ */
+export const uncheckedWork = (plan: StoredPlan, checked: string) =>
+  plan.checked !== checked &&
+  plan.parts.some((part) => part.personalScope || part.organizations.some((o) => o !== PERSONAL));
+
 /** The archive the planner reads from and records to. */
 export interface RoutingArchive {
-  routingInput(body: { archiveId: string; key?: string }): Promise<RoutingInput>;
+  routingInput(body: {
+    archiveId: string;
+    key?: string;
+    /** `sensitivityKey` when the sensitivity pass will check the plan, as on `recordPlan`. */
+    checked?: string;
+  }): Promise<RoutingInput>;
   recordPlan(body: RecordPlanBody): Promise<RecordPlanResult>;
   routingDue(body: {
     limit: number;
@@ -721,6 +734,8 @@ export interface RoutingArchive {
     withoutParents?: boolean;
     /** The planner's charter and model (`routeKey`): a plan made under another is due. */
     planKey?: string;
+    /** `sensitivityKey` when the sensitivity pass will run: work it never checked is due. */
+    checked?: string;
   }): Promise<{ archiveId: string; reason: string; depth?: number }[]>;
 }
 export type RecordPlanBody = {
@@ -960,9 +975,10 @@ export async function planSession(
   }
 > {
   const key = routeKey(model.model);
-  const input = await archive.routingInput({ archiveId, key });
   // The sensitivity pass is on unless turned off; every record it covers says so.
   const { sensitivity = true, ...recordOptions } = options;
+  const checked = sensitivity ? { checked: sensitivityKey(model.model) } : {};
+  const input = await archive.routingInput({ archiveId, key, ...checked });
   const base = {
     archiveId,
     digest: input.digest,
@@ -970,7 +986,7 @@ export async function planSession(
     through: input.through,
     key,
     by: model.model,
-    ...(sensitivity ? { checked: sensitivityKey(model.model) } : {}),
+    ...checked,
   };
   if (!input.entries.length) {
     if (!input.prior) return { status: 'stale', input, calls: 0 };
@@ -1042,21 +1058,21 @@ export async function planSession(
   let calls = 1;
   let sensitivityReport: (SensitivityCounts & { tokens: Required<TokenUsage> }) | undefined;
   if (proposal && sensitivity) {
-    const checked = await sensitivityPass(archive, model, input, {
+    const passed = await sensitivityPass(archive, model, input, {
       ...base,
       proposal,
       ...recordOptions,
     });
-    if (!checked) return { status: 'stale', input, calls, tokens };
-    proposal = checked.proposal;
-    calls += checked.calls;
-    const { proposal: _, ...report } = checked;
+    if (!passed) return { status: 'stale', input, calls, tokens };
+    proposal = passed.proposal;
+    calls += passed.calls;
+    const { proposal: _, ...report } = passed;
     sensitivityReport = report;
     tokens = {
-      input: (tokens?.input ?? 0) + checked.tokens.input,
-      output: (tokens?.output ?? 0) + checked.tokens.output,
-      cacheRead: (tokens?.cacheRead ?? 0) + checked.tokens.cacheRead,
-      cacheWrite: (tokens?.cacheWrite ?? 0) + checked.tokens.cacheWrite,
+      input: (tokens?.input ?? 0) + passed.tokens.input,
+      output: (tokens?.output ?? 0) + passed.tokens.output,
+      cacheRead: (tokens?.cacheRead ?? 0) + passed.tokens.cacheRead,
+      cacheWrite: (tokens?.cacheWrite ?? 0) + passed.tokens.cacheWrite,
     };
   }
   const recorded = await archive.recordPlan(
@@ -1113,6 +1129,7 @@ export async function runRouting(
   const due = await archive.routingDue({
     limit: options.limit ?? 500,
     planKey: routeKey(model.model),
+    ...(options.sensitivity === false ? {} : { checked: sensitivityKey(model.model) }),
   });
   const report: RoutingReport = {
     model: model.model,
