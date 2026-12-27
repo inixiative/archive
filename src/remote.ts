@@ -260,7 +260,7 @@ export class ArchiveClient {
     return this.request<ArchiveSettings>('settings/read');
   }
   /** What the routing planner reads for one session (the delta since its plan, with context). */
-  routingInput(body: { archiveId: string; key?: string }) {
+  routingInput(body: { archiveId: string; key?: string; checked?: string }) {
     return this.request<RoutingInput>('routing/input', body, { timeoutMs: 120_000 });
   }
   /** Sessions due for a routing plan, in the order to plan them. */
@@ -269,6 +269,7 @@ export class ArchiveClient {
     unplanned?: boolean;
     withoutParents?: boolean;
     planKey?: string;
+    checked?: string;
   }) {
     return (
       await this.request<{ due: { archiveId: string; reason: string; depth?: number }[] }>(
