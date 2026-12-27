@@ -117,10 +117,10 @@ const summarize = (snapshot: ArchiveSnapshot, settings: ArchiveSettings) => {
 };
 type Summary = ReturnType<typeof summarize>;
 
-/** What a held plan keeps of a planner call that failed, and how many failed in a row. */
-type FailedCall = { failure?: string; tries?: number };
+/** What a held plan keeps of a planner call that failed: under which `routeKey`, how many in a row. */
+type FailedCall = { failure?: string; tries?: number; key?: string };
 /** A failure recorded before tries were counted is one. */
-const triesOf = (attempt: FailedCall | null) =>
+const triesOf = (attempt?: FailedCall | null) =>
   attempt?.failure?.startsWith(FAILED_CALL) ? (attempt.tries ?? 1) : 0;
 
 const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
@@ -2312,13 +2312,15 @@ export class ArchiveStore {
       if (!body.dryRun) {
         const failedCall = !body.proposal && body.failure?.startsWith(FAILED_CALL);
         const before = row.routingPlan;
-        const earlier =
-          before?.digest === row.digest ? (before.attempt as FailedCall | null) : null;
+        const earlier = before?.attempt as FailedCall | null | undefined;
+        const inARow =
+          before?.digest === row.digest && (earlier?.key ?? before.key) === body.key
+            ? triesOf(earlier)
+            : 0;
         const attempt = (body.proposal ?? {
           failure: body.failure,
-          ...(failedCall ? { tries: triesOf(earlier) + 1 } : {}),
+          ...(failedCall ? { tries: inARow + 1, key: body.key } : {}),
         }) as Prisma.InputJsonValue;
-        const partBuilt = before?.rebuild as { key?: string; plan?: unknown } | null | undefined;
         const fields = {
           ...record,
           status: 'held',
@@ -2328,16 +2330,10 @@ export class ArchiveStore {
           reviewedAt: null,
           due: null,
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
-          // One whose call failed was never judged: it still has to be rebuilt, from where it got to.
-          rebuild:
-            failedCall && rebuilding
-              ? ({
-                  ...(partBuilt?.key === body.key ? partBuilt : {}),
-                  edited: true,
-                } as Prisma.InputJsonValue)
-              : context.edited
-                ? { edited: true }
-                : Prisma.DbNull,
+          // One whose call failed was not judged: it stays as it was, to go on at the next try.
+          ...(failedCall && rebuilding
+            ? { key: before!.key }
+            : { rebuild: context.edited ? { edited: true } : Prisma.DbNull }),
         };
         const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
           tx.routingPlan.upsert({
@@ -2407,6 +2403,7 @@ export class ArchiveStore {
     const sticky = sensitiveEntries(result.plan, entries);
     // Until the re-plan reaches the last entry, it is stored aside and the old plan governs.
     if (rebuilding && body.through < entries.length - 1 && !body.dryRun) {
+      const failure = row.routingPlan?.attempt as FailedCall | null | undefined;
       const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
         tx.routingPlan.update({
           where: { archiveId: body.archiveId },
@@ -2417,6 +2414,8 @@ export class ArchiveStore {
               ...(context.edited ? { edited: true } : {}),
             } as Prisma.InputJsonValue,
             due: 'charter',
+            // This window was answered: a later failure is the first in a row again.
+            ...(triesOf(failure) ? { attempt: { ...failure, tries: 0 } } : {}),
           },
         }),
       );
@@ -2636,12 +2635,14 @@ export class ArchiveStore {
           },
           select: { archiveId: true, at: true, attempt: true },
         });
-    const retry = new Set(
-      failed
-        .filter((p) => triesOf(p.attempt as FailedCall) < FAILED_CALL_TRIES)
-        .filter((p) => intervalPassed(p.archiveId, p.at))
-        .map((p) => p.archiveId),
-    );
+    const retry = new Set<string>();
+    // Failed under this charter: its re-plan is due at the next try, not at every wake.
+    const notYet = new Set<string>();
+    for (const { archiveId, at, attempt } of failed) {
+      const call = attempt as FailedCall;
+      if (triesOf(call) < FAILED_CALL_TRIES && intervalPassed(archiveId, at)) retry.add(archiveId);
+      else if (call.key === input.planKey) notYet.add(archiveId);
+    }
     const rows = await this.db.archive.findMany({
       where: {
         partOf: null,
@@ -2700,11 +2701,12 @@ export class ArchiveStore {
         plan?.due ??
         (plan && input.contextKey && plan.contextKey !== input.contextKey
           ? 'context'
-          : plan && input.planKey && plan.key !== input.planKey
-            ? 'charter'
-            : retry.has(row.id)
-              ? 'retry'
+          : retry.has(row.id)
+            ? 'retry'
+            : plan && input.planKey && plan.key !== input.planKey
+              ? 'charter'
               : 'unplanned');
+      if (reason === 'charter' && notYet.has(row.id)) continue;
       if (plan && reason === 'new entries') {
         const pausedNow = now - row.capturedAt >= paused;
         if (!pausedNow && !intervalPassed(row.id, plan.at)) continue;

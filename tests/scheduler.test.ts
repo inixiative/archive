@@ -482,13 +482,14 @@ test('a plan held for what the planner or the privacy check said is never retrie
   expect(await due()).toEqual([]);
 });
 
-test('a call that fails midway through a re-plan leaves it to go on, not the old plan as current', async () => {
-  const { store, archive, nextHour, failing, row } = await retrySetup();
-  const long = session('midway', 2);
-  long.entries[0]!.text = 'first window words '.repeat(11_000);
-  long.entries[1]!.text = 'second window words '.repeat(11_000);
+/** A session planned whole by `model`, and a new model that re-plans it one window a pass. */
+const replanSetup = async (windows: number) => {
+  const setup = await retrySetup();
+  const { store, archive, failing } = setup;
+  const long = session('long', windows);
+  for (const entry of long.entries) entry.text = 'one full window '.repeat(13_000);
   const { id } = await store.capture(long, { cwd: '/w/template' });
-  await runRouting(archive, model, { windowsPerPass: 2 });
+  await runRouting(archive, model, { windowsPerPass: windows });
   const seen: string[] = [];
   const next: SuggestModel = {
     model: 'claude-sonnet-6',
@@ -498,9 +499,15 @@ test('a call that fails midway through a re-plan leaves it to go on, not the old
       return model.decide(request);
     },
   };
+  return { ...setup, id, long, seen, next, down: { ...failing, model: next.model } };
+};
+
+test('a call that fails midway through a re-plan leaves it to go on, not the old plan as current', async () => {
+  const { archive, nextHour, row, id, seen, next, down } = await replanSetup(2);
   await runRouting(archive, next);
-  await runRouting(archive, { ...failing, model: next.model });
-  expect((await row(id)).by).toBe(next.model);
+  await runRouting(archive, down);
+  // The re-plan is still owed, but not at every wake.
+  expect(await runRouting(archive, next)).toMatchObject({ due: 0 });
   nextHour();
   expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1 });
   expect(seen).toEqual(['E0', 'E1']);
@@ -509,4 +516,52 @@ test('a call that fails midway through a re-plan leaves it to go on, not the old
     rebuild: null,
     key: routeKey(next.model),
   });
+});
+
+test('a re-plan stops after its last try in a row, and a newer charter starts it again', async () => {
+  const { archive, nextHour, row, id, next, down } = await replanSetup(6);
+  // Failures with an answered window between them are not in a row.
+  for (let window = 0; window < 5; window++) {
+    await runRouting(archive, down);
+    nextHour();
+    expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1 });
+  }
+  for (let tries = 0; tries < FAILED_CALL_TRIES; tries++) {
+    expect(await runRouting(archive, down)).toMatchObject({ due: 1, held: 1 });
+    nextHour();
+  }
+  expect(await runRouting(archive, next)).toMatchObject({ due: 0 });
+  expect(await row(id)).toMatchObject({ status: 'held', key: routeKey(model.model) });
+  expect(await runRouting(archive, { ...next, model: 'claude-sonnet-7' })).toMatchObject({
+    due: 1,
+    valid: 1,
+  });
+});
+
+test('a person’s decision after a failed call applies at once, without a call', async () => {
+  const { store, archive, row, parts, id, next, down } = await replanSetup(3);
+  await runRouting(archive, down);
+  expect(await parts()).toHaveLength(1);
+  await store.tag(id, { add: ['route:personal'] });
+  expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1, calls: 0 });
+  expect(await row(id)).toMatchObject({ status: 'valid', overrides: ['route:personal'] });
+  expect(await parts()).toEqual([]);
+});
+
+test('a re-plan refused after a failed call stops as any other does: new entries alone are planned', async () => {
+  const { store, archive, nextHour, long, seen, next, down } = await replanSetup(3);
+  await runRouting(archive, down);
+  nextHour();
+  await runRouting(archive, next);
+  const refused = JSON.stringify({ parts: [{ from: 1, to: 1, organizations: ['unknown'] }] });
+  await runRouting(archive, { ...next, decide: async () => ({ content: refused }) });
+  nextHour();
+  expect(await runRouting(archive, next)).toMatchObject({ due: 0 });
+  const added = { ...long.entries[2]!, id: 'long-3', text: 'one more', sourceRef: 'l3' };
+  await store.capture(
+    { ...long, capturedAt: 4, entries: [...long.entries, added] },
+    { cwd: '/w/template' },
+  );
+  expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1 });
+  expect(seen).toEqual(['E0', 'E3']);
 });
