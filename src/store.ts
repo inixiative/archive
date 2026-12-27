@@ -2876,5 +2876,6 @@ export type CaptureOptions = {
 export class ArchiveConflict extends Error {}
 /** A claim another writer holds, or a fulfil by a writer that does not hold the claim. */
 export class ClaimHeld extends Error {}
+export { RevisionCompacted };
 /** Reclaiming space before compaction and tool-activity removal have finished. 409. */
 export class MaintenancePending extends Error {}
