@@ -7,7 +7,7 @@
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
         "@inixiative/agent-session": "^0.38.1",
-        "@inixiative/signet": "^0.38.4",
+        "@inixiative/signet": "^0.38.5",
         "@prisma/client": "^6.6.0",
         "js-tiktoken": "1.0.21",
         "prisma": "^6.6.0",
@@ -109,7 +109,7 @@
 
     "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
 
-    "@inixiative/signet": ["@inixiative/signet@0.38.4", "", { "dependencies": { "@inixiative/field-map": "^0.4.1", "jose": "^6.3.1" }, "peerDependencies": { "@inixiative/json-rules": "^4.15.3", "zod": "^4.3.6" } }, "sha512-k4anAtl58caHSRdGpbdI2cEETK3l7mESq4RWvkN4cuvaYiZGtN0860R9rRtIHyI8GqujSsVSLBCRsoFbpmrTiA=="],
+    "@inixiative/signet": ["@inixiative/signet@0.38.5", "", { "dependencies": { "@inixiative/field-map": "^0.4.1", "jose": "^6.3.1" }, "peerDependencies": { "@inixiative/json-rules": "^4.15.3", "zod": "^4.3.6" } }, "sha512-hLKt3eJnSN8QR7+yRqiD2t2DwKlI9aF7NW4dROrKgYTvf45YSv6oUj5cPrZEEeqZ9tX00J/QTamkqVfs5r3nqA=="],
 
     "@muse-code/sdk": ["@muse-code/sdk@1.5.5", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-NLi5Cf3sI//yxVWNaxdulez5yGKJLEq0IN0rvJd8JPKZMuGMGK4i8SQg2V3/4j4UD4QODOcPbnJtuoK1CUdhGw=="],
 
