@@ -51,6 +51,7 @@ import {
   sensitiveEntries,
   sensitivityKey,
   storedPlanSchema,
+  uncheckedWork,
   validatePlan,
 } from './route';
 import {
@@ -2028,6 +2029,8 @@ export class ArchiveStore {
     routing: Routing,
     /** The planner's charter and model (`routeKey`): a plan made under another is re-planned. */
     key?: string,
+    /** `sensitivityKey` when the sensitivity pass runs: work it never checked is re-planned too. */
+    checked?: string,
   ) {
     const { row, snapshot } = session;
     // A plan made under another charter is re-planned from the first entry, window by window
@@ -2042,7 +2045,12 @@ export class ArchiveStore {
       | null
       | undefined;
     const edited = stored?.edited === true;
-    const recharter = Boolean(governing && key && row.routingPlan && row.routingPlan.key !== key);
+    const recharter = Boolean(
+      governing &&
+        key &&
+        row.routingPlan &&
+        (row.routingPlan.key !== key || (checked && uncheckedWork(governing, checked))),
+    );
     // A person's decision mid-rebuild applies to the governing plan at once (a re-apply under its
     // own key); the rebuild goes on afterwards.
     const deferred =
@@ -2178,10 +2186,15 @@ export class ArchiveStore {
    * What the routing planner reads for one session: the entries since its plan (up to a budget,
    * each clipped), with their evidence and whether they quote another session, and the context.
    */
-  async routingInput(archiveId: string, routing: Routing, key?: string): Promise<RoutingInput> {
+  async routingInput(
+    archiveId: string,
+    routing: Routing,
+    key?: string,
+    checked?: string,
+  ): Promise<RoutingInput> {
     const session = await this.plannedSession(archiveId);
     if (!session) throw new Error('Archive unavailable');
-    const context = await this.routingContext(session, routing, key);
+    const context = await this.routingContext(session, routing, key, checked);
     const { row, snapshot } = session;
     const { entries, evidence, map, plan, from } = context;
     const clip = (text: string, max: number) =>
@@ -2317,7 +2330,7 @@ export class ArchiveStore {
   ): Promise<RecordPlanResult> {
     const session = await this.plannedSession(body.archiveId);
     if (!session) throw new Error('Archive unavailable');
-    const context = await this.routingContext(session, routing, body.key);
+    const context = await this.routingContext(session, routing, body.key, body.checked);
     const { row, snapshot } = session;
     const { entries, plan: prior, governing, rebuilding, deferred } = context;
     // The planner's indices describe the session as it read it.
@@ -2504,7 +2517,8 @@ export class ArchiveStore {
       ...record,
       status: 'valid',
       plan: result.plan as Prisma.InputJsonValue,
-      ...(deferred ? {} : { rebuild: Prisma.DbNull }),
+      // Re-applying the plan as it stands leaves a part-built re-plan to go on from where it is.
+      ...(deferred || (reapply && !rebuilding) ? {} : { rebuild: Prisma.DbNull }),
       wholeTo: whole,
       wholeDigests,
       attempt: Prisma.DbNull,
@@ -2631,11 +2645,30 @@ export class ArchiveStore {
     contextKey?: string;
     /** The planner's current charter and model (`routeKey`): a plan made under another is due. */
     planKey?: string;
+    /** `sensitivityKey` when the sensitivity pass will run: work it never checked is due. */
+    checked?: string;
   }) {
     const now = input.now ?? Date.now();
     const interval = input.intervalMs ?? 60 * 60_000;
     const paused = input.pausedMs ?? 30 * 60_000;
     const stagger = input.staggerMs ?? 10 * 60_000;
+    const { checked } = input;
+    // Valid plans only: a re-plan that holds waits for a person, not for the next wake.
+    const unchecked = new Set(
+      input.unplanned || !checked
+        ? []
+        : (
+            await this.db.routingPlan.findMany({
+              where: {
+                status: 'valid',
+                plan: { path: ['checked'], equals: Prisma.DbNull },
+              },
+              select: { archiveId: true, plan: true },
+            })
+          )
+            .filter((p) => p.plan && uncheckedWork(storedPlanSchema.parse(p.plan), checked))
+            .map((p) => p.archiveId),
+    );
     const rows = await this.db.archive.findMany({
       where: {
         partOf: null,
@@ -2652,6 +2685,7 @@ export class ArchiveStore {
           ...(input.unplanned || !input.planKey
             ? []
             : [{ routingPlan: { key: { not: input.planKey } } }]),
+          { id: { in: [...unchecked] } },
         ],
       },
       select: {
@@ -2695,7 +2729,9 @@ export class ArchiveStore {
           ? 'context'
           : plan && input.planKey && plan.key !== input.planKey
             ? 'charter'
-            : 'unplanned');
+            : unchecked.has(row.id)
+              ? 'unchecked'
+              : 'unplanned');
       if (plan && reason === 'new entries') {
         const offset = Number.parseInt(digest(row.id).slice(0, 8), 16) % (stagger + 1);
         const pausedNow = now - row.capturedAt >= paused;

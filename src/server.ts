@@ -95,6 +95,7 @@ const suggestionRecordSchema = z.strictObject({ results: z.array(z.unknown()).ma
 const routingInputSchema = z.strictObject({ archiveId });
 const routingInputBodySchema = routingInputSchema.extend({
   key: z.string().min(1).max(128).optional(),
+  checked: z.string().min(1).max(64).optional(),
 });
 const recordPlanSchema = z.strictObject({
   archiveId,
@@ -116,6 +117,7 @@ const routingDueSchema = z.strictObject({
   unplanned: z.boolean().optional(),
   withoutParents: z.boolean().optional(),
   planKey: z.string().min(1).max(128).optional(),
+  checked: z.string().min(1).max(64).optional(),
 });
 const routingPlansSchema = z.strictObject({
   all: z.boolean().optional(),
@@ -355,6 +357,7 @@ export function createArchiveHandler(
               input.archiveId,
               readRouting(config.destinationsFile),
               input.key,
+              input.checked,
             );
           })(),
         });
