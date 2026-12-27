@@ -273,7 +273,7 @@ test('ranges of entries put together are the whole session, and stay on their re
 
     // The session grows and its first revision is compacted: a page never mixes the two.
     await client.capture(longSession(31));
-    expect(client.readEntries(id, { from: 20, count: 10 }, 1)).rejects.toMatchObject({
+    await expect(client.readEntries(id, { from: 20, count: 10 }, 1)).rejects.toMatchObject({
       status: 410,
     });
     expect(await client.readEntries(id, { from: 20, count: 10 }, 2)).toMatchObject({
@@ -297,7 +297,7 @@ test.each([
     token,
     fetch: (async () => answer()) as unknown as typeof fetch,
   });
-  expect(client.readEntries('a', { from: 0, count: 10 })).rejects.toBeInstanceOf(
+  await expect(client.readEntries('a', { from: 0, count: 10 })).rejects.toBeInstanceOf(
     ArchiveRangeUnsupported,
   );
 });

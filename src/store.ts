@@ -535,7 +535,7 @@ export class ArchiveStore {
   }
   /**
    * A range of a session's entries beside its other fields, at the revisions `read` offers. The
-   * database cuts the range, so a page of a long session costs a page.
+   * database cuts the range, so only the page is sent and parsed.
    */
   async readEntries(id: string, { from, count }: EntryRange, revision?: number) {
     const archive = await this.db.archive.findUnique({ where: { id }, select: { revision: true } });

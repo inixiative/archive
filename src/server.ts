@@ -74,7 +74,10 @@ const readSchema = z.strictObject({
   archiveId,
   revision: z.number().int().positive().optional(),
   entries: z
-    .strictObject({ from: z.number().int().nonnegative(), count: z.number().int().positive() })
+    .strictObject({
+      from: z.number().int().nonnegative().max(50_000),
+      count: z.number().int().positive().max(50_000),
+    })
     .optional(),
 });
 const tagSchema = z.strictObject({
