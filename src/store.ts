@@ -2478,7 +2478,8 @@ export class ArchiveStore {
       ...record,
       status: 'valid',
       plan: result.plan as Prisma.InputJsonValue,
-      ...(deferred ? {} : { rebuild: Prisma.DbNull }),
+      // Re-applying the plan as it stands leaves a part-built re-plan to go on from where it is.
+      ...(deferred || (reapply && !rebuilding) ? {} : { rebuild: Prisma.DbNull }),
       wholeTo: whole,
       wholeDigests,
       attempt: Prisma.DbNull,

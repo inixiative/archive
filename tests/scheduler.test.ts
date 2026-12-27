@@ -447,6 +447,21 @@ test('work the sensitivity pass never checked is due, and re-planned from the fi
   expect(await due()).toEqual([]);
 });
 
+test('a run without the pass leaves a part-built re-plan of unchecked work to go on', async () => {
+  const { store, archive, due, plan } = await uncheckedSetup();
+  const long = session('part-built', 2);
+  long.entries[0]!.text = 'first window words '.repeat(11_000);
+  long.entries[1]!.text = 'second window words '.repeat(11_000);
+  const { id } = await store.capture(long, { cwd: '/w/template' });
+  await runRouting(archive, model, { sensitivity: false, windowsPerPass: 2 });
+  // The first window is re-planned and checked, then a run without the pass comes between.
+  await runRouting(archive, model);
+  expect(await runRouting(archive, model, { sensitivity: false })).toMatchObject({ calls: 0 });
+  await runRouting(archive, model);
+  expect((await plan(id)).checked).toBe(sensitivityKey(model.model));
+  expect(await due()).toEqual([]);
+});
+
 test('an unchecked plan with nothing to publish is left alone', async () => {
   const { store, archive, due } = await uncheckedSetup();
   const { id } = await store.capture(session('kept', 2), { cwd: '/w/template' });
