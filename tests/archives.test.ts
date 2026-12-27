@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { importTranscript, typedPrompt } from '../src/import';
 import { archiveSnapshotSchema, chunkArchive, selectChunks, snapshotDigest } from '../src/index';
-import { ArchiveStore, RevisionCompacted } from '../src/store';
+import { RevisionCompacted } from '../src/revision-compacted';
+import { ArchiveStore } from '../src/store';
 import { freshStore, testDatabaseUrl } from './db';
 
 const snapshot = () =>

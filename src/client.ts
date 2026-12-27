@@ -13,8 +13,9 @@ import {
 import type { ArchiveSnapshot } from './index';
 import { verifyPersonalOwner } from './kingdom';
 import { ArchiveRequestError, type RoutingPreview, refusalDetail, type SyncResult } from './remote';
+import { RevisionCompacted } from './revision-compacted';
 import { PERSONAL, personalScope, personalTag } from './route';
-import { type ArchiveStore, RevisionCompacted } from './store';
+import type { ArchiveStore } from './store';
 
 export { type ArchiveDestination, archiveDestinationSchema } from './config';
 
