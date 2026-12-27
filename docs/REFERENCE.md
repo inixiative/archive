@@ -197,7 +197,7 @@ Units run the current Bun binary against this package's `src/cli.ts`, work in `<
 The routing planner (`archive route --watch`) uses Claude Sonnet 5.5 at low effort on primed, text-only sessions of the default personal Claude login (`~/.claude`), isolated in `decision-receipts` (excluded from capture; dead run directories and transcripts are swept on the next run).
 
 - **Evidence table:** Computed at ingest before tool-activity stripping and stored locally on `archives.evidence` (never included in snapshots). Extracts file writes and reads across file tools, shell redirections, `sed -i`, `cp`/`mv`, `mkdir`/`touch`/`rm`, `git -C`/`--work-tree`, `gh pr|issue -R`, mutating `gh api`, package-manager runs, Codex patches and `exec` `workdir`, and Foundry tool entries, mapped against the host project map (`projects/set`, including `formerRoots`).
-- **Parts:** Each valid plan cuts entries into ordered, disjoint contiguous ranges (`<sessionId>#part-<firstEntryId>`, `lineage.kind: "part"` with `firstEntryId`/`lastEntryId` and `partOf` pointing at the source session). Parts strip tool activity, apply prunes and exact-quote redactions (`[redacted: <reason>]` for `coworker`, `career`, `personal-life`, `investor`, `secret`, `other`), carry only their target organizations' `project:` tags and `projectId`, and stay out of default local `list`/`search` (`parts: "include" | "only"` exposes them), suggestions, and retention.
+- **Parts:** Each valid plan cuts entries into ordered, disjoint contiguous ranges (`<sessionId>#part-<firstEntryId>`, `lineage.kind: "part"` with `parentKind: "subagent" | "fork"` when the source session had lineage, `firstEntryId`/`lastEntryId`, and `partOf` pointing at the source session). Parts strip tool activity, apply prunes and exact-quote redactions (`[redacted: <reason>]` for `coworker`, `career`, `personal-life`, `investor`, `secret`, `other`), carry only their target organizations' `project:` tags and `projectId`, and stay out of default local `list`/`search` (`parts: "include" | "only"` exposes them), suggestions, and retention.
 - **Validation guards (can narrow, never widen):**
   - Target organizations must exist in `destinations.json` (or be `personal`).
   - An organization is allowed on a part only if entries in that range (or a subagent spawned inside it) carry evidence for that organization, the session started in one of its projects, or a person added a `route:<organization>` tag edit.
@@ -250,7 +250,7 @@ Cleanup runs even while `publish` is `off`, capped at 100 deletes per destinatio
 
 - **`actor`:** `{ kind: "user" | "service" | "job", id, name?, integrationId? }`, filterable via `actorId` on the HTTP API.
 - **`models` and `runtime`:** Listings aggregate per-entry `{ model, effort?, entries }` counts and carry `runtime: { provider, accessPath: "subscription" | "api" | "unknown", evidence?: "transcript" | "harness" }`.
-- **`lineage`:** `{ kind: "subagent" | "fork" | "part", parentSessionId, rootSessionId?, parentEntryId?, firstEntryId?, lastEntryId?, agentType?, agentName?, description?, toolUseId?, depth? }`.
+- **`lineage`:** `{ kind: "subagent" | "fork" | "part", parentKind?: "subagent" | "fork", parentSessionId, rootSessionId?, parentEntryId?, firstEntryId?, lastEntryId?, agentType?, agentName?, description?, toolUseId?, depth? }`.
 
 ---
 

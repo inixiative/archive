@@ -180,6 +180,8 @@ export function partSnapshot(
     source.lineage?.rootSessionId ??
     (source.lineage?.kind === 'part' ? undefined : source.lineage?.parentSessionId) ??
     source.sessionId;
+  const parentKind =
+    source.lineage?.kind === 'part' ? source.lineage.parentKind : source.lineage?.kind;
   return archiveSnapshotSchema.parse({
     schemaVersion: 1,
     sourceId: source.sourceId,
@@ -194,6 +196,7 @@ export function partSnapshot(
     ...(source.runtime ? { runtime: source.runtime } : {}),
     lineage: {
       kind: 'part',
+      ...(parentKind ? { parentKind } : {}),
       parentSessionId: source.sessionId,
       rootSessionId: root,
       firstEntryId: part.firstEntryId,
