@@ -93,7 +93,10 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
   const existing = new Set(
     snapshot.entries.filter((e) => e.kind === 'user' || e.kind === 'event').map((e) => e.text),
   );
-  const candidates = Map.groupBy(queued, (q) => q.entry.text);
+  const candidates = Map.groupBy(
+    queued.filter((q) => !q.human),
+    (q) => q.entry.text,
+  );
   let retitle = false;
   for (const candidate of queued) {
     if (!candidate.direct) continue;
@@ -113,16 +116,21 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
       markReview(entry, review);
   }
   const recovered = new Map<number, ArchiveEntry[]>();
-  for (const { position, entry, direct } of queued) {
+  for (const { position, entry, direct, human } of queued) {
     if (direct) continue;
     const text = entry.text;
-    if (existing.has(text) || candidates.get(text)?.length !== 1) continue;
-    const rows = matches.get(text);
-    if (rows?.length !== 1) continue;
-    const review = reviewOf(text);
-    if (rows[0]?.human === 1 && typedPrompt(text)) entry.kind = 'user';
-    else if (review && rows[0]?.relay === 1) markReview(entry, review);
-    else continue;
+    if (human) {
+      if (!typedPrompt(text)) continue;
+      entry.kind = 'user';
+    } else {
+      if (existing.has(text) || candidates.get(text)?.length !== 1) continue;
+      const rows = matches.get(text);
+      if (rows?.length !== 1) continue;
+      const review = reviewOf(text);
+      if (rows[0]?.human === 1 && typedPrompt(text)) entry.kind = 'user';
+      else if (review && rows[0]?.relay === 1) markReview(entry, review);
+      else continue;
+    }
     const group = recovered.get(position) ?? [];
     group.push(entry);
     recovered.set(position, group);
@@ -155,8 +163,10 @@ export function attributeT3Requests(
 ) {
   if (snapshot.lineage) return;
   const history = resolve(directory);
-  if (snapshot.source === 'claude-code' && history === join(home, '.claude/projects'))
-    return attributeClaude(snapshot, home, queued);
+  if (snapshot.source === 'claude-code') {
+    const beside = history === join(home, '.claude/projects');
+    return attributeClaude(snapshot, home, beside ? queued : queued.filter((q) => q.human));
+  }
   if (snapshot.source !== 'antigravity') return;
   if (history !== join(home, '.t3/userdata/providers/antigravity')) return;
   const nativeTranscriptDigest = transcriptDigest(snapshot);

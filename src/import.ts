@@ -15,10 +15,16 @@ export type TranscriptSource = (typeof TRANSCRIPT_SOURCES)[number];
 export const isTranscriptSource = (value: unknown): value is TranscriptSource =>
   (TRANSCRIPT_SOURCES as readonly unknown[]).includes(value);
 
-export type QueuedPrompt = { position: number; entry: ArchiveEntry; direct?: boolean };
+export type QueuedPrompt = {
+  position: number;
+  entry: ArchiveEntry;
+  direct?: boolean;
+  /** Claude Code's own record says a person typed it. */
+  human?: boolean;
+};
 
 export interface ImportOptions {
-  /** Collector-only candidates. A queued attachment does not establish who wrote it. */
+  /** Collector-only candidates. Without `human`, a queued attachment does not establish who wrote it. */
   queued?: QueuedPrompt[];
   source: TranscriptSource;
   sourceId: string;
@@ -43,6 +49,14 @@ export function claudeSessionId(
   if (!sessionId) return undefined;
   const agentId = text(row.agentId) ?? fileAgentId;
   return agentId && (row.isSidechain || fileAgentId) ? `${sessionId}/agent-${agentId}` : sessionId;
+}
+/** A queued prompt's words. One sent with an image is stored as blocks. */
+function queuedPromptText(prompt: unknown) {
+  if (!Array.isArray(prompt)) return typeof prompt === 'string' ? prompt : undefined;
+  return prompt
+    .flatMap((block) => (block?.type === 'text' ? [block.text] : []))
+    .filter((words) => typeof words === 'string')
+    .join('\n');
 }
 /** The suffix of the entry a Muse parent records when it starts a subagent (`<record id>:spawn`). */
 export const MUSE_SPAWN_SUFFIX = 'spawn';
@@ -354,30 +368,36 @@ export function importTranscriptLines(
       options.queued &&
       id &&
       !lineage &&
-      row.entrypoint === 't3-code' &&
       row.type === 'attachment' &&
       !row.isMeta &&
       !row.isSidechain &&
       !row.isCompactSummary &&
       row.attachment?.type === 'queued_command' &&
       row.attachment.commandMode === 'prompt' &&
-      row.attachment.rowSource === 'local' &&
-      text(row.attachment.prompt) &&
       text(row.uuid) &&
       Number.isFinite(timestamp) &&
       timestamp >= 0
     ) {
-      options.queued.push({
-        position: entries.length,
-        entry: {
-          id: `${row.uuid}:queued`,
-          kind: 'event',
-          text: row.attachment.prompt,
-          timestamp,
-          sourceRef: `line:${index + 1}`,
-        },
-      });
-      continue;
+      const human = row.attachment.origin?.kind === 'human';
+      const queuedText = queuedPromptText(row.attachment.prompt);
+      const local = row.entrypoint === 't3-code' && row.attachment.rowSource === 'local';
+      if (queuedText && (human || local)) {
+        const queuedId = `${row.uuid}:queued`;
+        if (seen.has(queuedId)) continue;
+        seen.set(queuedId, queuedText);
+        options.queued.push({
+          position: entries.length,
+          entry: {
+            id: queuedId,
+            kind: 'event',
+            text: queuedText,
+            timestamp,
+            sourceRef: `line:${index + 1}`,
+          },
+          ...(human ? { human } : {}),
+        });
+        continue;
+      }
     }
     const add = (kind: ArchiveEntry['kind'], content: unknown, suffix: string, callId?: string) => {
       if (typeof content !== 'string' || !content.length) return;
