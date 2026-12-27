@@ -361,7 +361,7 @@ test('queued candidates exclude copies, wrong author, session and provider, summ
 });
 
 test('messages typed in the terminal while Claude works are the person’s, repeats and images included', () => {
-  const { read, queuedRow, human } = claudeFixture();
+  const { read, queuedRow, human, seed } = claudeFixture();
   const typed = (prompt: unknown, kind = 'human') => ({
     type: 'attachment',
     entrypoint: 'cli',
@@ -387,6 +387,11 @@ test('messages typed in the terminal while Claude works are the person’s, repe
     ['user', 'see this'],
     ['assistant', 'done'],
   ]);
+  expect(read(lines, '/another-history').s.entries).toEqual(s.entries);
+  const copied = { ...typed('reuse it'), uuid: 'same' };
+  expect(read([human('yes'), copied, copied]).s.entries).toHaveLength(2);
+  seed([{ text: 'both' }]);
+  expect(read([human('yes'), typed('both'), queuedRow('both')]).s.entries).toHaveLength(3);
 });
 
 test('a Claude deletion holds when queued evidence appears and disappears', async () => {

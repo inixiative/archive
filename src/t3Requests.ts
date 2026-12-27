@@ -93,7 +93,10 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
   const existing = new Set(
     snapshot.entries.filter((e) => e.kind === 'user' || e.kind === 'event').map((e) => e.text),
   );
-  const candidates = Map.groupBy(queued, (q) => q.entry.text);
+  const candidates = Map.groupBy(
+    queued.filter((q) => !q.human),
+    (q) => q.entry.text,
+  );
   let retitle = false;
   for (const candidate of queued) {
     if (!candidate.direct) continue;
@@ -160,8 +163,10 @@ export function attributeT3Requests(
 ) {
   if (snapshot.lineage) return;
   const history = resolve(directory);
-  if (snapshot.source === 'claude-code' && history === join(home, '.claude/projects'))
-    return attributeClaude(snapshot, home, queued);
+  if (snapshot.source === 'claude-code') {
+    const beside = history === join(home, '.claude/projects');
+    return attributeClaude(snapshot, home, beside ? queued : queued.filter((q) => q.human));
+  }
   if (snapshot.source !== 'antigravity') return;
   if (history !== join(home, '.t3/userdata/providers/antigravity')) return;
   const nativeTranscriptDigest = transcriptDigest(snapshot);

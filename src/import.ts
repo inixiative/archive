@@ -382,10 +382,13 @@ export function importTranscriptLines(
       const queuedText = queuedPromptText(row.attachment.prompt);
       const local = row.entrypoint === 't3-code' && row.attachment.rowSource === 'local';
       if (queuedText && (human || local)) {
+        const queuedId = `${row.uuid}:queued`;
+        if (seen.has(queuedId)) continue;
+        seen.set(queuedId, queuedText);
         options.queued.push({
           position: entries.length,
           entry: {
-            id: `${row.uuid}:queued`,
+            id: queuedId,
             kind: 'event',
             text: queuedText,
             timestamp,
