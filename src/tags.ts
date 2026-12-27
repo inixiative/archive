@@ -502,6 +502,8 @@ const SHELL_TOOLS = new Set([
   'local_shell',
   'exec_command',
   'unified_exec',
+  // Antigravity's, as its importer writes it.
+  'run_command',
 ]);
 const PATCH_HEADER = /^\*\*\* (?:Update|Add|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm;
 /** A JavaScript string literal's value; undefined when it is not one. */

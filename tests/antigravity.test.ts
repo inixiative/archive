@@ -47,8 +47,29 @@ function fixture(...folders: string[]) {
   db.run(
     'CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)',
   );
-  const step = (idx: number, type: number, body: Uint8Array, status = 3) => {
-    const meta = proto([1, proto([1, 1700000000], [2, 3000000])], [11, 1532]);
+  const step = (
+    idx: number,
+    type: number,
+    body: Uint8Array,
+    status = 3,
+    call?: { name: string; input?: object },
+  ) => {
+    const meta = proto(
+      [1, proto([1, 1700000000], [2, 3000000])],
+      ...(call
+        ? [
+            [
+              4,
+              proto(
+                [1, crypto.randomUUID()],
+                [2, call.name],
+                ...(call.input ? [[3, JSON.stringify(call.input)] as [number, string]] : []),
+              ),
+            ] as [number, Uint8Array],
+          ]
+        : []),
+      [11, 1532],
+    );
     db.run('INSERT INTO steps VALUES (?,?,?,0,?)', [
       idx,
       type,
@@ -214,5 +235,75 @@ test('only the provider launch result links a child to the exact parent entry', 
   } finally {
     parent.dispose();
     child.dispose();
+  }
+});
+
+test('an Antigravity session started in the workspace folder is tagged with the projects its tools touched', async () => {
+  const f = fixture();
+  const store = await freshStore();
+  const none = proto([1, 'tool result']);
+  const base = { source, directory: f.directory };
+  const config = { ...base, projectId: 'workspace', projectRoots: [root] };
+  const projects = [
+    config,
+    ...['kingdom', 'oracle', 'archive', 'template'].map((projectId) => ({
+      ...base,
+      projectId,
+      projectRoots: [`${root}/${projectId}`],
+    })),
+  ];
+  try {
+    await store.setProjectMap({
+      projects: projects.map(({ projectId, projectRoots }) => ({
+        projectId,
+        roots: projectRoots,
+        repositories: [],
+      })),
+    });
+    await store.updateSettings({ captureToolCallsAndResults: false });
+    f.step(1, 14, proto([2, 'fix it, see /work/project/template/readme.md']));
+    f.step(2, 132, none, 3, {
+      name: 'edit_file',
+      input: { Path: `${root}/kingdom/a.ts`, Target: 'private old', Replacement: 'private new' },
+    });
+    f.step(3, 132, none, 5, { name: 'read_file', input: { Path: `${root}/oracle/b.ts` } });
+    f.step(4, 132, none, 3, {
+      name: 'run_command',
+      input: { CommandLine: 'cd archive && bun test', toolSummary: 'private summary' },
+    });
+    f.step(5, 132, none, 3, { name: 'search_web', input: { query: `${root}/template` } });
+    f.step(6, 132, none, 5, { name: 'write_file' });
+    f.step(7, 15, proto([1, 'done']));
+    const raw = importTranscriptFile(f.file, options);
+    expect(raw.entries.filter((e) => e.kind === 'tool-call').map((e) => e.text)).toEqual([
+      JSON.stringify({ name: 'edit_file', input: { path: `${root}/kingdom/a.ts` } }),
+      JSON.stringify({ name: 'read_file', input: { path: `${root}/oracle/b.ts` } }),
+      JSON.stringify({ name: 'run_command', input: { command: 'cd archive && bun test' } }),
+    ]);
+    await collectSessions(store, config, { projects });
+    const [row] = await store.list();
+    expect(row!.tags.sort()).toEqual(['project:archive', 'project:kingdom', 'project:oracle']);
+    const { snapshot } = (await store.read(row!.id))!;
+    expect(snapshot.entries.map((e) => e.kind)).toEqual(['user', 'assistant']);
+    const { evidence } = await store.db.archive.findUniqueOrThrow({ where: { id: row!.id } });
+    expect(evidence).toMatchObject({
+      anchors: [{ entryId: 'step-1', writes: { kingdom: 1 }, reads: { oracle: 1 } }],
+    });
+  } finally {
+    f.dispose();
+    await store.close();
+  }
+});
+
+test('an Antigravity session with tool calls but no visible message is still empty', () => {
+  const f = fixture();
+  try {
+    f.step(1, 132, proto([1, 'tool result']), 3, {
+      name: 'read_file',
+      input: { Path: `${root}/a.ts` },
+    });
+    expect(() => importTranscriptFile(f.file, options)).toThrow(EmptyTranscript);
+  } finally {
+    f.dispose();
   }
 });
