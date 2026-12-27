@@ -24,6 +24,13 @@ export { PERSONAL };
 
 const rateLimited = (error: unknown) =>
   error instanceof DecisionError && error.reason === 'rate-limited';
+/** How a failed planner call is recorded: the model never answered, so nothing was judged. */
+export const FAILED_CALL = 'model: ';
+/**
+ * Failed calls in a row after which a session stays held. Of 69 such failures logged up to
+ * 2026-12-27 (usage limits apart), 64 did not repeat and none came more than three in a row.
+ */
+export const FAILED_CALL_TRIES = 4;
 /** The routing planner's model: Claude Sonnet 5.5 at low effort on the personal Claude login. */
 export const DEFAULT_ROUTE_MODEL = 'claude-sonnet-5-5';
 export const ROUTE_EFFORT = 'low';
@@ -806,10 +813,22 @@ export const sensitivityKey = (model: string) =>
     .slice(0, 32);
 
 /**
+ * What the sensitivity pass did: parts checked, held as personal, and held because the answer
+ * couldn't be read (`unreadable`) or the call gave none (`failed`).
+ */
+export type SensitivityCounts = { calls: number; held: number; unreadable: number; failed: number };
+const noChecks = (): SensitivityCounts => ({ calls: 0, held: 0, unreadable: 0, failed: 0 });
+const addChecks = (total: SensitivityCounts, more?: SensitivityCounts) => {
+  for (const field of ['calls', 'held', 'unreadable', 'failed'] as const)
+    total[field] += more?.[field] ?? 0;
+};
+
+/**
  * A second pass over a validated proposal: for each part that would publish to an organization,
  * a separate call reads that part's new entries, its organizations and their coworkers, and returns
  * what those organizations must not see, or a hold. Its redactions join the planner's; a hold, an
- * unreadable answer or a failed call makes that part personal. It only ever removes.
+ * unreadable answer or a failed call makes that part personal. It only ever removes. A usage limit
+ * checked nothing: it is thrown, so nothing is recorded and the session stays due.
  */
 async function sensitivityPass(
   archive: RoutingArchive,
@@ -821,8 +840,7 @@ async function sensitivityPass(
   const pre = await archive.recordPlan({ ...body, dryRun: true, preview: true });
   // A proposal that doesn't validate (or a session that moved) publishes nothing when recorded.
   if (pre.status === 'stale') return null;
-  if (pre.status !== 'valid')
-    return { proposal: body.proposal, tokens, calls: 0, held: 0, unreadable: 0 };
+  if (pre.status !== 'valid') return { proposal: body.proposal, tokens, ...noChecks() };
   // A valid pre-check always carries its parts as they would publish; without them the pass
   // can't check anything, so nothing is recorded.
   if (!pre.parts || !pre.snapshots || pre.snapshots.length !== pre.parts.length)
@@ -833,9 +851,7 @@ async function sensitivityPass(
     parts: body.proposal.parts.map((p) => ({ ...p })),
     redactions: [...body.proposal.redactions],
   };
-  let calls = 0;
-  let held = 0;
-  let unreadable = 0;
+  const counts = noChecks();
   for (const [i, part] of pre.parts.entries()) {
     const organizations = part.organizations;
     const entries = (pre.snapshots[i]?.entries ?? []).flatMap((e) => shown.get(e.id) ?? []);
@@ -851,7 +867,8 @@ async function sensitivityPass(
       // `personal` outranks `unreadable` when two checks fall in one proposal part.
       if (holder.held !== 'personal') holder.held = why;
     };
-    calls++;
+    counts.calls++;
+    let content: string | undefined;
     let answer: { hold?: unknown; redactions?: unknown } | undefined;
     try {
       const result = await model.decide({
@@ -869,12 +886,16 @@ async function sensitivityPass(
       });
       for (const field of ['input', 'output', 'cacheRead', 'cacheWrite'] as const)
         tokens[field] += result.tokens?.[field] ?? 0;
-      const start = result.content.indexOf('{');
-      const end = result.content.lastIndexOf('}');
-      answer =
-        start >= 0 && end > start ? JSON.parse(result.content.slice(start, end + 1)) : undefined;
+      content = result.content;
+    } catch (error) {
+      if (rateLimited(error)) throw error;
+    }
+    try {
+      const start = content?.indexOf('{') ?? -1;
+      const end = content?.lastIndexOf('}') ?? -1;
+      if (content && start >= 0 && end > start) answer = JSON.parse(content.slice(start, end + 1));
     } catch {
-      answer = undefined;
+      // Not JSON: unreadable, below.
     }
     // Anything but an explicit `hold: false` with well-formed redactions holds the part: an answer
     // the pass can't read is a redaction it can't apply.
@@ -900,7 +921,7 @@ async function sensitivityPass(
         : undefined;
     });
     if (answer?.hold === true) {
-      held++;
+      counts.held++;
       hold('personal');
       continue;
     }
@@ -910,13 +931,13 @@ async function sensitivityPass(
       !Array.isArray(answer.redactions) ||
       read.some((r) => r === undefined)
     ) {
-      unreadable++;
+      counts[content === undefined ? 'failed' : 'unreadable']++;
       hold('unreadable');
       continue;
     }
     for (const r of read) if (r) proposal.redactions.push(r);
   }
-  return { proposal, tokens, calls, held, unreadable };
+  return { proposal, tokens, ...counts };
 }
 
 const privateRouting = `
@@ -950,7 +971,7 @@ export async function planSession(
     input?: RoutingInput;
     calls?: number;
     /** What the sensitivity pass did. */
-    sensitivity?: { calls: number; held: number; unreadable: number; tokens: Required<TokenUsage> };
+    sensitivity?: SensitivityCounts & { tokens: Required<TokenUsage> };
   }
 > {
   const key = routeKey(model.model);
@@ -1027,7 +1048,7 @@ export async function planSession(
     tokens = result.tokens;
   } catch (error) {
     if (rateLimited(error)) throw error;
-    const failure = `model: ${error instanceof Error ? error.message : String(error)}`.slice(
+    const failure = `${FAILED_CALL}${error instanceof Error ? error.message : String(error)}`.slice(
       0,
       500,
     );
@@ -1035,9 +1056,7 @@ export async function planSession(
   }
   let proposal = parsePlan(content);
   let calls = 1;
-  let sensitivityReport:
-    | { calls: number; held: number; unreadable: number; tokens: Required<TokenUsage> }
-    | undefined;
+  let sensitivityReport: (SensitivityCounts & { tokens: Required<TokenUsage> }) | undefined;
   if (proposal && sensitivity) {
     const passed = await sensitivityPass(archive, model, input, {
       ...base,
@@ -1047,12 +1066,8 @@ export async function planSession(
     if (!passed) return { status: 'stale', input, calls, tokens };
     proposal = passed.proposal;
     calls += passed.calls;
-    sensitivityReport = {
-      calls: passed.calls,
-      held: passed.held,
-      unreadable: passed.unreadable,
-      tokens: passed.tokens,
-    };
+    const { proposal: _, ...report } = passed;
+    sensitivityReport = report;
     tokens = {
       input: (tokens?.input ?? 0) + passed.tokens.input,
       output: (tokens?.output ?? 0) + passed.tokens.output,
@@ -1081,6 +1096,7 @@ export type RoutingReport = {
   valid: number;
   held: number;
   calls: number;
+  sensitivity: SensitivityCounts;
   tokens: Required<TokenUsage>;
   sessions: {
     archiveId: string;
@@ -1122,6 +1138,7 @@ export async function runRouting(
     valid: 0,
     held: 0,
     calls: 0,
+    sensitivity: noChecks(),
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     sessions: [],
   };
@@ -1137,6 +1154,7 @@ export async function runRouting(
             ...(options.sensitivity === false ? { sensitivity: false } : {}),
           });
           report.calls += result.calls ?? 1;
+          addChecks(report.sensitivity, result.sensitivity);
           for (const field of ['input', 'output', 'cacheRead', 'cacheWrite'] as const)
             report.tokens[field] += result.tokens?.[field] ?? 0;
           const more = result.input && result.input.through < result.input.total - 1;
@@ -1221,6 +1239,7 @@ export async function runBackfill(
     valid: 0,
     held: 0,
     calls: 0,
+    sensitivity: noChecks(),
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     rows: [],
     moves: {},
@@ -1229,6 +1248,7 @@ export async function runBackfill(
   const add = (archiveId: string, result: Awaited<ReturnType<typeof planSession>>) => {
     report.planned++;
     report.calls++;
+    addChecks(report.sensitivity, result.sensitivity);
     for (const field of ['input', 'output', 'cacheRead', 'cacheWrite'] as const)
       report.tokens[field] += result.tokens?.[field] ?? 0;
     if (result.status === 'valid') report.valid++;

@@ -36,6 +36,8 @@ import {
 import { partSnapshot } from './parts';
 import { RevisionCompacted } from './revision-compacted';
 import {
+  FAILED_CALL,
+  FAILED_CALL_TRIES,
   holdPersonalTalk,
   PERSONAL,
   personalScope,
@@ -116,6 +118,19 @@ const summarize = (snapshot: ArchiveSnapshot, settings: ArchiveSettings) => {
   };
 };
 type Summary = ReturnType<typeof summarize>;
+
+/** What a held plan keeps of a planner call that failed: under which `routeKey`, how many in a row. */
+type FailedCall = { failure?: string; tries?: number; key?: string };
+/** A failure recorded before tries were counted is one. */
+const triesOf = (attempt?: FailedCall | null) =>
+  attempt?.failure?.startsWith(FAILED_CALL) ? (attempt.tries ?? 1) : 0;
+
+/** A person's `route:` decisions, in the order a plan records them (`RoutingPlan.overrides`). */
+const routeDecisions = (edits: { tag: string; added: boolean }[]) =>
+  edits
+    .filter((e) => e.added && e.tag.startsWith(ROUTE_TAG_PREFIX))
+    .map((e) => e.tag)
+    .sort();
 
 const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
   lineage &&
@@ -2036,10 +2051,7 @@ export class ArchiveStore {
     // A plan made under another charter is re-planned from the first entry, window by window
     // (`rebuild`), while it keeps governing what publishes; its sticky decisions carry over.
     const governing = session.plan;
-    const decided = row.tagEdits
-      .filter((e) => e.added && e.tag.startsWith(ROUTE_TAG_PREFIX))
-      .map((e) => e.tag)
-      .sort();
+    const decided = routeDecisions(row.tagEdits);
     const stored = row.routingPlan?.rebuild as
       | { key?: string; plan?: unknown; edited?: boolean }
       | null
@@ -2354,7 +2366,17 @@ export class ArchiveStore {
     };
     const hold = async (issues: string[], notes: string[] = []) => {
       if (!body.dryRun) {
-        const attempt = (body.proposal ?? { failure: body.failure }) as Prisma.InputJsonValue;
+        const failedCall = !body.proposal && body.failure?.startsWith(FAILED_CALL);
+        const before = row.routingPlan;
+        const earlier = before?.attempt as FailedCall | null | undefined;
+        const inARow =
+          before?.digest === row.digest && (earlier?.key ?? before.key) === body.key
+            ? triesOf(earlier)
+            : 0;
+        const attempt = (body.proposal ?? {
+          failure: body.failure,
+          ...(failedCall ? { tries: inARow + 1, key: body.key } : {}),
+        }) as Prisma.InputJsonValue;
         const fields = {
           ...record,
           status: 'held',
@@ -2364,7 +2386,12 @@ export class ArchiveStore {
           reviewedAt: null,
           due: null,
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
-          rebuild: context.edited ? { edited: true } : Prisma.DbNull,
+          // One whose call failed was not judged: it stays as it was, to go on at the next try.
+          ...(failedCall && (rebuilding || deferred)
+            ? { key: before!.key }
+            : { rebuild: context.edited ? { edited: true } : Prisma.DbNull }),
+          // Nor was a person's decision applied: the next try still has to.
+          ...(failedCall ? { overrides: before?.overrides ?? [] } : {}),
         };
         const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
           tx.routingPlan.upsert({
@@ -2434,6 +2461,7 @@ export class ArchiveStore {
     const sticky = sensitiveEntries(result.plan, entries);
     // Until the re-plan reaches the last entry, it is stored aside and the old plan governs.
     if (rebuilding && body.through < entries.length - 1 && !body.dryRun) {
+      const failure = row.routingPlan?.attempt as FailedCall | null | undefined;
       const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
         tx.routingPlan.update({
           where: { archiveId: body.archiveId },
@@ -2444,6 +2472,8 @@ export class ArchiveStore {
               ...(context.edited ? { edited: true } : {}),
             } as Prisma.InputJsonValue,
             due: 'charter',
+            // This window was answered: a later failure is the first in a row again.
+            ...(triesOf(failure) ? { attempt: { ...failure, tries: 0 } } : {}),
           },
         }),
       );
@@ -2627,7 +2657,9 @@ export class ArchiveStore {
    * (`RoutingPlan.due`), are read. `decision` (a person's `route:` change), `related` (its parent's
    * or a subagent's plan changed) and `partial` (windows still to plan) are due at once; `new
    * entries` once the session paused (no capture for `pausedMs`) or its plan is older than
-   * `intervalMs` plus a stagger of up to `staggerMs` from its id. Exempt runs, superseded raw
+   * `intervalMs` plus a stagger of up to `staggerMs` from its id. A session held because the
+   * planner's call failed is due again on that same interval, `FAILED_CALL_TRIES` in all; one held
+   * for what a plan or a check said waits for a person. Exempt runs, superseded raw
    * captures and parts (cut here or received as parts) are never planned, and an unplanned
    * subagent waits for its parent's plan.
    */
@@ -2652,6 +2684,38 @@ export class ArchiveStore {
     const interval = input.intervalMs ?? 60 * 60_000;
     const paused = input.pausedMs ?? 30 * 60_000;
     const stagger = input.staggerMs ?? 10 * 60_000;
+    const intervalPassed = (id: string, at: number) =>
+      now >= at + interval + (Number.parseInt(digest(id).slice(0, 8), 16) % (stagger + 1));
+    const failed = input.unplanned
+      ? []
+      : await this.db.routingPlan.findMany({
+          where: {
+            status: 'held',
+            due: null,
+            attempt: { path: ['failure'], string_starts_with: FAILED_CALL },
+          },
+          select: {
+            archiveId: true,
+            at: true,
+            attempt: true,
+            plan: true,
+            overrides: true,
+            archive: { select: { tagEdits: true } },
+          },
+        });
+    const retry = new Set<string>();
+    // Failed under this charter: its re-plan is due at the next try, not at every wake.
+    const notYet = new Set<string>();
+    for (const { archiveId, at, attempt, ...planned } of failed) {
+      const call = attempt as FailedCall;
+      // A person's decision about parts that already stand is never given up on.
+      const owed =
+        planned.plan &&
+        planned.overrides.join() !== routeDecisions(planned.archive.tagEdits).join();
+      if ((owed || triesOf(call) < FAILED_CALL_TRIES) && intervalPassed(archiveId, at))
+        retry.add(archiveId);
+      else if (call.key === input.planKey) notYet.add(archiveId);
+    }
     const { checked } = input;
     // Valid plans only: a re-plan that holds waits for a person, not for the next wake.
     const unchecked = new Set(
@@ -2685,6 +2749,7 @@ export class ArchiveStore {
           ...(input.unplanned || !input.planKey
             ? []
             : [{ routingPlan: { key: { not: input.planKey } } }]),
+          { id: { in: [...retry] } },
           { id: { in: [...unchecked] } },
         ],
       },
@@ -2727,15 +2792,17 @@ export class ArchiveStore {
         plan?.due ??
         (plan && input.contextKey && plan.contextKey !== input.contextKey
           ? 'context'
-          : plan && input.planKey && plan.key !== input.planKey
-            ? 'charter'
-            : unchecked.has(row.id)
-              ? 'unchecked'
-              : 'unplanned');
+          : retry.has(row.id)
+            ? 'retry'
+            : plan && input.planKey && plan.key !== input.planKey
+              ? 'charter'
+              : unchecked.has(row.id)
+                ? 'unchecked'
+                : 'unplanned');
+      if (reason === 'charter' && notYet.has(row.id)) continue;
       if (plan && reason === 'new entries') {
-        const offset = Number.parseInt(digest(row.id).slice(0, 8), 16) % (stagger + 1);
         const pausedNow = now - row.capturedAt >= paused;
-        if (!pausedNow && now < plan.at + interval + offset) continue;
+        if (!pausedNow && !intervalPassed(row.id, plan.at)) continue;
         if (pausedNow) reason = `${reason}, paused`;
       }
       due.push({

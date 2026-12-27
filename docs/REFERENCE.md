@@ -95,7 +95,7 @@ Filter flags for `list` and local `search`: `--project-id ID`, `--source S`, `--
 - `archive route --backfill [--dry-run] [--limit N] [--no-sensitivity]`: Plans every unplanned session and prints what destinations currently hold against what the new plans publish.
 - `archive route plans [--all] [--limit 50]`: Lists plans awaiting review (held, redacted, or low-confidence unread plans), or all plans with `--all`.
 - `archive route review --id ARCHIVE_ID`: Marks a plan read in the review queue.
-- If the planner hits a provider rate limit, the session stays due for the next watch pass or manual run. Existing privacy decisions remain in force. Missing or unreadable sensitivity checks keep the affected parts local.
+- If the planner hits a provider rate limit, the session stays due for the next watch pass or manual run. That holds for the sensitivity pass's calls too. Existing privacy decisions remain in force. A sensitivity check that fails for any other reason, or whose answer can't be read, keeps its part local; the run's report counts them as `failed` and `unreadable`.
 - `archive route reset --id ARCHIVE_ID`: Clears a session's routing plan and its sticky decisions so it re-plans from scratch.
 - `archive personal-spans [hold|redact]`: Reads or sets handling of career, investor, and coworker spans found inside work parts (`hold` by default keeps the whole part personal for review; `redact` redacts the span and allows the part to publish).
 - `archive publish [on|off]`: Reads or sets the global outbound publishing switch (`off` by default).
@@ -205,6 +205,7 @@ The routing planner (`archive route --watch`) uses Claude Sonnet 5.5 at low effo
   - A person's `route:personal` tag keeps the session local. Sensitive personal parts, prunes, and redactions are sticky across re-plans until `archive route reset --id <archiveId>`.
   - A second sensitivity pass checks each work part unless `--no-sensitivity` is passed; only checked plans publish when `publish` is on.
   - Any model error, parse failure, or validation violation holds the attempt for `archive route plans` without altering currently published parts.
+  - A session held because the model call itself failed (an error or a timeout) is tried again about once an hour, up to 3 times, then stays held. While a person's `route:` decision about an already planned session is still unapplied, it goes on trying at that pace. A held plan, a refused answer or a privacy hold is never retried; it waits for a person or new entries.
 - **Scheduling and windows:** `route --watch` wakes every 2 minutes, refreshes the project map, and plans up to `--limit` due sessions (default 30 in the installed unit) at `--concurrency` workers (default 2, max 8). Sessions longer than one 300,000-character window plan one window per pass; an individual entry longer than one window cannot publish unless pruned. A session with no evidence for any organization holds without a model call. Empty captures wait for the first routable entry (a user answer inside a tool result counts). Plans built under an older charter or model rebuild window by window while the prior valid plan keeps governing until the rebuild reaches the last entry.
 
 ### Optional personal hosting
