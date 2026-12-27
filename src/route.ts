@@ -24,6 +24,13 @@ export { PERSONAL };
 
 const rateLimited = (error: unknown) =>
   error instanceof DecisionError && error.reason === 'rate-limited';
+/** How a failed planner call is recorded: the model never answered, so nothing was judged. */
+export const FAILED_CALL = 'model: ';
+/**
+ * Failed calls in a row after which a session stays held. Of 69 such failures logged up to
+ * 2026-12-27 (usage limits apart), 64 did not repeat and none came more than three in a row.
+ */
+export const FAILED_CALL_TRIES = 4;
 /** The routing planner's model: Claude Sonnet 5.5 at low effort on the personal Claude login. */
 export const DEFAULT_ROUTE_MODEL = 'claude-sonnet-5-5';
 export const ROUTE_EFFORT = 'low';
@@ -1011,7 +1018,7 @@ export async function planSession(
     tokens = result.tokens;
   } catch (error) {
     if (rateLimited(error)) throw error;
-    const failure = `model: ${error instanceof Error ? error.message : String(error)}`.slice(
+    const failure = `${FAILED_CALL}${error instanceof Error ? error.message : String(error)}`.slice(
       0,
       500,
     );

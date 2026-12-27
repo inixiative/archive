@@ -36,6 +36,8 @@ import {
 import { partSnapshot } from './parts';
 import { RevisionCompacted } from './revision-compacted';
 import {
+  FAILED_CALL,
+  FAILED_CALL_TRIES,
   holdPersonalTalk,
   PERSONAL,
   personalScope,
@@ -114,6 +116,12 @@ const summarize = (snapshot: ArchiveSnapshot, settings: ArchiveSettings) => {
   };
 };
 type Summary = ReturnType<typeof summarize>;
+
+/** What a held plan keeps of a planner call that failed, and how many failed in a row. */
+type FailedCall = { failure?: string; tries?: number };
+/** A failure recorded before tries were counted is one. */
+const triesOf = (attempt: FailedCall | null) =>
+  attempt?.failure?.startsWith(FAILED_CALL) ? (attempt.tries ?? 1) : 0;
 
 const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
   lineage &&
@@ -2302,7 +2310,15 @@ export class ArchiveStore {
     };
     const hold = async (issues: string[], notes: string[] = []) => {
       if (!body.dryRun) {
-        const attempt = (body.proposal ?? { failure: body.failure }) as Prisma.InputJsonValue;
+        const failedCall = !body.proposal && body.failure?.startsWith(FAILED_CALL);
+        const before = row.routingPlan;
+        const earlier =
+          before?.digest === row.digest ? (before.attempt as FailedCall | null) : null;
+        const attempt = (body.proposal ?? {
+          failure: body.failure,
+          ...(failedCall ? { tries: triesOf(earlier) + 1 } : {}),
+        }) as Prisma.InputJsonValue;
+        const partBuilt = before?.rebuild as { key?: string; plan?: unknown } | null | undefined;
         const fields = {
           ...record,
           status: 'held',
@@ -2312,7 +2328,16 @@ export class ArchiveStore {
           reviewedAt: null,
           due: null,
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
-          rebuild: context.edited ? { edited: true } : Prisma.DbNull,
+          // One whose call failed was never judged: it still has to be rebuilt, from where it got to.
+          rebuild:
+            failedCall && rebuilding
+              ? ({
+                  ...(partBuilt?.key === body.key ? partBuilt : {}),
+                  edited: true,
+                } as Prisma.InputJsonValue)
+              : context.edited
+                ? { edited: true }
+                : Prisma.DbNull,
         };
         const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
           tx.routingPlan.upsert({
@@ -2574,7 +2599,9 @@ export class ArchiveStore {
    * (`RoutingPlan.due`), are read. `decision` (a person's `route:` change), `related` (its parent's
    * or a subagent's plan changed) and `partial` (windows still to plan) are due at once; `new
    * entries` once the session paused (no capture for `pausedMs`) or its plan is older than
-   * `intervalMs` plus a stagger of up to `staggerMs` from its id. Exempt runs, superseded raw
+   * `intervalMs` plus a stagger of up to `staggerMs` from its id. A session held because the
+   * planner's call failed is due again on that same interval, `FAILED_CALL_TRIES` in all; one held
+   * for what a plan or a check said waits for a person. Exempt runs, superseded raw
    * captures and parts (cut here or received as parts) are never planned, and an unplanned
    * subagent waits for its parent's plan.
    */
@@ -2597,6 +2624,24 @@ export class ArchiveStore {
     const interval = input.intervalMs ?? 60 * 60_000;
     const paused = input.pausedMs ?? 30 * 60_000;
     const stagger = input.staggerMs ?? 10 * 60_000;
+    const intervalPassed = (id: string, at: number) =>
+      now >= at + interval + (Number.parseInt(digest(id).slice(0, 8), 16) % (stagger + 1));
+    const failed = input.unplanned
+      ? []
+      : await this.db.routingPlan.findMany({
+          where: {
+            status: 'held',
+            due: null,
+            attempt: { path: ['failure'], string_starts_with: FAILED_CALL },
+          },
+          select: { archiveId: true, at: true, attempt: true },
+        });
+    const retry = new Set(
+      failed
+        .filter((p) => triesOf(p.attempt as FailedCall) < FAILED_CALL_TRIES)
+        .filter((p) => intervalPassed(p.archiveId, p.at))
+        .map((p) => p.archiveId),
+    );
     const rows = await this.db.archive.findMany({
       where: {
         partOf: null,
@@ -2613,6 +2658,7 @@ export class ArchiveStore {
           ...(input.unplanned || !input.planKey
             ? []
             : [{ routingPlan: { key: { not: input.planKey } } }]),
+          { id: { in: [...retry] } },
         ],
       },
       select: {
@@ -2656,11 +2702,12 @@ export class ArchiveStore {
           ? 'context'
           : plan && input.planKey && plan.key !== input.planKey
             ? 'charter'
-            : 'unplanned');
+            : retry.has(row.id)
+              ? 'retry'
+              : 'unplanned');
       if (plan && reason === 'new entries') {
-        const offset = Number.parseInt(digest(row.id).slice(0, 8), 16) % (stagger + 1);
         const pausedNow = now - row.capturedAt >= paused;
-        if (!pausedNow && now < plan.at + interval + offset) continue;
+        if (!pausedNow && !intervalPassed(row.id, plan.at)) continue;
         if (pausedNow) reason = `${reason}, paused`;
       }
       due.push({

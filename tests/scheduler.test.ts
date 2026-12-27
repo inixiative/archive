@@ -2,7 +2,13 @@ import { expect, test } from 'bun:test';
 import { agentUnits } from '../src/agents';
 import type { Routing } from '../src/config';
 import { type ArchiveEntry, archiveSnapshotSchema } from '../src/index';
-import { type RoutingArchive, routeKey, runBackfill, runRouting } from '../src/route';
+import {
+  FAILED_CALL_TRIES,
+  type RoutingArchive,
+  routeKey,
+  runBackfill,
+  runRouting,
+} from '../src/route';
 import type { SuggestModel } from '../src/suggest';
 import { freshStore } from './db';
 
@@ -381,4 +387,126 @@ test('a new charter re-plans with the model from the first entry, over passes, k
   const [part] = await store.list({ exempt: 'include', parts: 'only' });
   const text = (await store.read(part!.id))!.snapshot.entries.map((e) => e.text).join('');
   expect(text).not.toContain('Priya is useless');
+});
+
+/** A store on a clock a test moves, and a planner that answers or throws as it is told. */
+const retrySetup = async () => {
+  const store = await freshStore();
+  await store.setProjectMap(map);
+  const clock = { now: 1_800_000_000_000 };
+  const archive: RoutingArchive = {
+    routingInput: (b) => store.routingInput(b.archiveId, routing, b.key),
+    recordPlan: (b) => store.recordPlan(b, routing, clock.now),
+    routingDue: (b) => store.routingDue({ ...b, now: clock.now }),
+  };
+  const due = async () =>
+    (await store.routingDue({ limit: 10, now: clock.now, planKey: routeKey(model.model) })).map(
+      (d) => d.reason,
+    );
+  /** Past the hour and any session's stagger. */
+  const nextHour = () => {
+    clock.now += 71 * 60_000;
+  };
+  const failing: SuggestModel = {
+    ...model,
+    decide: () => Promise.reject(new Error('Turn timed out')),
+  };
+  const row = (archiveId: string) =>
+    store.db.routingPlan.findUniqueOrThrow({ where: { archiveId } });
+  const parts = () => store.list({ exempt: 'include', parts: 'only' });
+  return { store, archive, clock, due, nextHour, failing, row, parts };
+};
+
+test('a session whose planner call failed is tried again an hour later, and sends nothing until a call answers', async () => {
+  const { store, archive, clock, due, nextHour, failing, row, parts } = await retrySetup();
+  const { id } = await store.capture(session('flaky', 2), { cwd: '/w/template' });
+  expect(await runRouting(archive, failing)).toMatchObject({ held: 1 });
+  clock.now += 59 * 60_000;
+  expect(await due()).toEqual([]);
+  nextHour();
+  expect(await due()).toEqual(['retry']);
+  expect(await runRouting(archive, failing)).toMatchObject({ held: 1 });
+  expect(await parts()).toEqual([]);
+  nextHour();
+  expect(await runRouting(archive, model)).toMatchObject({ due: 1, valid: 1 });
+  expect(await row(id)).toMatchObject({ status: 'valid', attempt: null });
+  expect(await parts()).toHaveLength(1);
+  nextHour();
+  expect(await due()).toEqual([]);
+});
+
+test('after its last try a session stays held until something changes; a failure from before tries were counted is the first', async () => {
+  const { store, archive, due, nextHour, failing, row, parts } = await retrySetup();
+  const { id } = await store.capture(session('down', 2), { cwd: '/w/template' });
+  await runRouting(archive, failing);
+  await store.db.routingPlan.update({
+    where: { archiveId: id },
+    data: { attempt: { failure: 'model: Claude subscription usage limit reached; no fallback' } },
+  });
+  for (let tries = 1; tries < FAILED_CALL_TRIES; tries++) {
+    nextHour();
+    expect(await due()).toEqual(['retry']);
+    await runRouting(archive, failing);
+  }
+  nextHour();
+  expect(await due()).toEqual([]);
+  expect((await row(id)).status).toBe('held');
+  expect(await parts()).toEqual([]);
+  // New entries start the count again.
+  await store.capture({ ...session('down', 4), capturedAt: 4 }, { cwd: '/w/template' });
+  await runRouting(archive, failing);
+  nextHour();
+  expect(await due()).toEqual(['retry']);
+});
+
+test('a plan held for what the planner or the privacy check said is never retried', async () => {
+  const { store, archive, due, nextHour } = await retrySetup();
+  const says = (planner: string, check = CLEAN_CHECK): SuggestModel => ({
+    ...model,
+    decide: async ({ key }) => ({ content: key === 'archive-sensitivity' ? check : planner }),
+  });
+  const parts = (organization: string) =>
+    JSON.stringify({ parts: [{ from: 0, to: 1, organizations: [organization] }] });
+  for (const [name, answer] of [
+    ['refused', says(parts('unknown'))],
+    ['unparseable', says('model: no')],
+    ['private', says(parts('inixiative'), '{"hold": true, "redactions": []}')],
+  ] as const) {
+    await store.capture(session(name, 2), { cwd: '/w/template' });
+    await runRouting(archive, answer);
+  }
+  await store.capture(session('no-evidence', 2), { cwd: '/elsewhere' });
+  await runRouting(archive, model);
+  expect(await store.db.routingPlan.count()).toBe(4);
+  nextHour();
+  expect(await due()).toEqual([]);
+});
+
+test('a call that fails midway through a re-plan leaves it to go on, not the old plan as current', async () => {
+  const { store, archive, nextHour, failing, row } = await retrySetup();
+  const long = session('midway', 2);
+  long.entries[0]!.text = 'first window words '.repeat(11_000);
+  long.entries[1]!.text = 'second window words '.repeat(11_000);
+  const { id } = await store.capture(long, { cwd: '/w/template' });
+  await runRouting(archive, model, { windowsPerPass: 2 });
+  const seen: string[] = [];
+  const next: SuggestModel = {
+    model: 'claude-sonnet-6',
+    decide: async (request) => {
+      if (request.key === 'archive-route')
+        seen.push(request.input.match(/## New entries \((E\d+)/)![1]!);
+      return model.decide(request);
+    },
+  };
+  await runRouting(archive, next);
+  await runRouting(archive, { ...failing, model: next.model });
+  expect((await row(id)).by).toBe(next.model);
+  nextHour();
+  expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1 });
+  expect(seen).toEqual(['E0', 'E1']);
+  expect(await row(id)).toMatchObject({
+    status: 'valid',
+    rebuild: null,
+    key: routeKey(next.model),
+  });
 });
