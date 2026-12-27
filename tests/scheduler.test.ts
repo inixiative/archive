@@ -548,6 +548,30 @@ test('a person’s decision after a failed call applies at once, without a call'
   expect(await parts()).toEqual([]);
 });
 
+test('a decision whose call failed is still owed, and applies at the next try, before the re-plan goes on', async () => {
+  const { store, archive, nextHour, row, parts, id, long, seen, next, down } = await replanSetup(3);
+  await runRouting(archive, next);
+  // With a new entry to plan, applying the decision takes a call.
+  const added = { ...long.entries[2]!, id: 'long-3', text: 'one more', sourceRef: 'l3' };
+  await store.capture(
+    { ...long, capturedAt: 4, entries: [...long.entries, added] },
+    { cwd: '/w/template' },
+  );
+  await store.tag(id, { add: ['route:personal'] });
+  // It outlasts the tries: what already stands goes on standing until it is applied.
+  for (let failures = 0; failures <= FAILED_CALL_TRIES; failures++) {
+    expect(await runRouting(archive, down)).toMatchObject({ due: 1, held: 1 });
+    expect(await row(id)).toMatchObject({ status: 'held', overrides: [] });
+    expect(await runRouting(archive, down)).toMatchObject({ due: 0 });
+    nextHour();
+  }
+  expect(await runRouting(archive, next)).toMatchObject({ due: 1, valid: 1 });
+  expect(await row(id)).toMatchObject({ status: 'valid', overrides: ['route:personal'] });
+  expect(await parts()).toEqual([]);
+  for (let window = 1; window < 3; window++) await runRouting(archive, next);
+  expect(seen).toEqual(['E0', 'E3', 'E1', 'E2']);
+});
+
 test('a re-plan refused after a failed call stops as any other does: new entries alone are planned', async () => {
   const { store, archive, nextHour, long, seen, next, down } = await replanSetup(3);
   await runRouting(archive, down);

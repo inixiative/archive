@@ -123,6 +123,13 @@ type FailedCall = { failure?: string; tries?: number; key?: string };
 const triesOf = (attempt?: FailedCall | null) =>
   attempt?.failure?.startsWith(FAILED_CALL) ? (attempt.tries ?? 1) : 0;
 
+/** A person's `route:` decisions, in the order a plan records them (`RoutingPlan.overrides`). */
+const routeDecisions = (edits: { tag: string; added: boolean }[]) =>
+  edits
+    .filter((e) => e.added && e.tag.startsWith(ROUTE_TAG_PREFIX))
+    .map((e) => e.tag)
+    .sort();
+
 const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
   lineage &&
   list.find(
@@ -2002,10 +2009,7 @@ export class ArchiveStore {
     // A plan made under another charter is re-planned from the first entry, window by window
     // (`rebuild`), while it keeps governing what publishes; its sticky decisions carry over.
     const governing = session.plan;
-    const decided = row.tagEdits
-      .filter((e) => e.added && e.tag.startsWith(ROUTE_TAG_PREFIX))
-      .map((e) => e.tag)
-      .sort();
+    const decided = routeDecisions(row.tagEdits);
     const stored = row.routingPlan?.rebuild as
       | { key?: string; plan?: unknown; edited?: boolean }
       | null
@@ -2331,9 +2335,11 @@ export class ArchiveStore {
           due: null,
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
           // One whose call failed was not judged: it stays as it was, to go on at the next try.
-          ...(failedCall && rebuilding
+          ...(failedCall && (rebuilding || deferred)
             ? { key: before!.key }
             : { rebuild: context.edited ? { edited: true } : Prisma.DbNull }),
+          // Nor was a person's decision applied: the next try still has to.
+          ...(failedCall ? { overrides: before?.overrides ?? [] } : {}),
         };
         const recorded = await this.underSessionLock(body.archiveId, body.digest, (tx) =>
           tx.routingPlan.upsert({
@@ -2633,14 +2639,26 @@ export class ArchiveStore {
             due: null,
             attempt: { path: ['failure'], string_starts_with: FAILED_CALL },
           },
-          select: { archiveId: true, at: true, attempt: true },
+          select: {
+            archiveId: true,
+            at: true,
+            attempt: true,
+            plan: true,
+            overrides: true,
+            archive: { select: { tagEdits: true } },
+          },
         });
     const retry = new Set<string>();
     // Failed under this charter: its re-plan is due at the next try, not at every wake.
     const notYet = new Set<string>();
-    for (const { archiveId, at, attempt } of failed) {
+    for (const { archiveId, at, attempt, ...planned } of failed) {
       const call = attempt as FailedCall;
-      if (triesOf(call) < FAILED_CALL_TRIES && intervalPassed(archiveId, at)) retry.add(archiveId);
+      // A person's decision about parts that already stand is never given up on.
+      const owed =
+        planned.plan &&
+        planned.overrides.join() !== routeDecisions(planned.archive.tagEdits).join();
+      if ((owed || triesOf(call) < FAILED_CALL_TRIES) && intervalPassed(archiveId, at))
+        retry.add(archiveId);
       else if (call.key === input.planKey) notYet.add(archiveId);
     }
     const rows = await this.db.archive.findMany({
