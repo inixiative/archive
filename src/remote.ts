@@ -11,6 +11,7 @@ import type {
   ArchiveSettings,
   ClaimSource,
   ClaimState,
+  EntryRange,
   TagDefinition,
 } from './schemas';
 import type { SuggestionDue, SuggestionResult } from './suggest';
@@ -79,6 +80,13 @@ export class ArchiveRequestError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+
+/** This Archive is older than reading a range of entries: only a whole `read` works on it. */
+export class ArchiveRangeUnsupported extends Error {
+  constructor() {
+    super('This Archive cannot read a range of entries; update it');
   }
 }
 
@@ -222,6 +230,25 @@ export class ArchiveClient {
       if (error instanceof ArchiveRequestError && error.status === 404) return undefined;
       throw error;
     });
+  }
+  /** A range of a session's entries beside its other fields: what `read` gives, without chunks. */
+  async readEntries(id: string, entries: EntryRange, revision?: number) {
+    const page = await this.request<{
+      id: string;
+      revision: number;
+      digest: string;
+      session: Omit<ArchiveSnapshot, 'entries'>;
+      entries: ArchiveSnapshot['entries'];
+      totalEntries: number;
+    }>('read', { archiveId: id, entries, ...(revision ? { revision } : {}) }).catch((error) => {
+      if (!(error instanceof ArchiveRequestError)) throw error;
+      if (error.status === 404) return undefined;
+      // An Archive from before ranges refuses the field it does not know.
+      if (error.status === 400) throw new ArchiveRangeUnsupported();
+      throw error;
+    });
+    if (page && page.totalEntries === undefined) throw new ArchiveRangeUnsupported();
+    return page;
   }
   /** Every listing matching the filter, following cursors. */
   async list(filter: ArchiveFilter = {}) {
