@@ -5,7 +5,7 @@ on:
   pull_request:
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -18,7 +18,7 @@ jobs:
     env:
       ARCHIVE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/archive_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
