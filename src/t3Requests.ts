@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite';
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { type QueuedPrompt, t3Relay, typedPrompt } from './import';
+import { delegatedTask, type QueuedPrompt, t3Relay, typedPrompt } from './import';
 import {
   type ArchiveEntry,
   type ArchiveSnapshot,
@@ -74,12 +74,11 @@ function matchesFor(home: string, sessionId: string, provider: string) {
 }
 
 function reviewOf(text: string) {
-  const match =
-    /^Delegated task \S+ \(([^\n]+)\) in child thread \S+ \[completed\]:\s*([\s\S]+)$/.exec(text);
-  if (!match || !match[1] || !match[2]?.trim()) return;
+  const match = delegatedTask.exec(text);
+  if (!match || !match[1] || match[2] !== 'completed' || !match[3]?.trim()) return;
   if (!/\b(review\w*|re-?check\w*|adversarial\w*|dedupe|subtractor|cutouts?)\b/i.test(match[1]))
     return;
-  return `Internal review — ${match[1]}\n${match[2].trim()}`;
+  return `Internal review — ${match[1]}\n${match[3].trim()}`;
 }
 
 function markReview(entry: ArchiveEntry, text: string) {
@@ -150,7 +149,9 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
     else recovered.clear();
   }
   if (retitle || recovered.size) {
-    const first = snapshot.entries.find((e) => e.kind === 'user');
+    const first =
+      snapshot.entries.find((e) => e.kind === 'user') ??
+      snapshot.entries.find((e) => e.kind === 'event' && t3Relay(e.text) === 'message');
     if (first) snapshot.title = typedPrompt(first.text)?.slice(0, 160) || snapshot.sessionId;
     else if (retitle) snapshot.title = snapshot.sessionId;
   }

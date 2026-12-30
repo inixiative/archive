@@ -455,6 +455,10 @@ const relays = [
   'Delegated task node:a (Label) in child thread thread:a [completed]. Use task_status to read it.',
   'Update on pull request #84 (https://github.com/o/r/pull/84), which T3 Code is watching for you:\n- Passed.',
   'Update on pull request #84 (https://github.com/o/r/pull/84) which T3 Code is watching for you:\n- Passed.',
+  'Pull request #461 (https://github.com/o/r/pull/461) was merged into main by someone so T3 Code stopped watching it.',
+  'The thread you launched, [Label](t3-thread://v2/a/b), ended: completed.',
+  'Continue where you left off. Your last turn was cut short, so please finish.',
+  'Note: the T3 server restarted, and this background work was cancelled before completion.',
 ];
 const typedRequests = [
   'Why does "[T3 Code: the agent in T3 thread "a" sent this message, not the user.]" count as mine?',
@@ -464,6 +468,7 @@ const typedRequests = [
   'Delegated task results should be events',
   'Delegated task node:a is stuck in child thread thread:a',
   'Update on pull request #84: I merged it',
+  'Continue where you left off',
 ];
 const codexKinds = (originator: string, texts: string[]) =>
   importTranscript(
@@ -503,21 +508,26 @@ test('a relay pasted into the Claude Code terminal stays the person’s', () => 
 
 test('T3 records settle who sent a Claude turn: its notices are events, a person’s copy of a relay is not', () => {
   const { read, human, seed } = claudeFixture();
-  const ended = 'The thread you launched, [Label](t3-thread://v2/a/b), ended: completed.';
+  const notice = 'Scheduled check finished with no issues.';
   const [relay = ''] = relays;
   seed([
-    { text: ended, author: 'agent', origin: 'server' },
+    { text: notice, author: 'agent', origin: 'server' },
     { text: relay },
     { text: 'both' },
     { text: 'both', author: 'agent', origin: 'server' },
   ]);
-  const { original, s, digest } = read([ended, relay, 'both', 'unrecorded'].map(human));
+  const { original, s, digest } = read([notice, relay, 'both', 'unrecorded'].map(human));
   expect(s.entries.map((e) => e.kind)).toEqual(['event', 'user', 'user', 'user']);
   expect(s.title).toBe(relay.slice(0, 160));
   expect(digest).toBe(transcriptDigest(original));
-  const only = read([human(ended)]).s;
-  expect(only.entries[0]).toMatchObject({ kind: 'event', text: ended, sourceRef: 'line:1' });
+  const only = read([human(notice)]).s;
+  expect(only.entries[0]).toMatchObject({ kind: 'event', text: notice, sourceRef: 'line:1' });
   expect(only.title).toBe(only.sessionId);
+  // Agent-opened session followed by a T3-record-only notice keeps the relayed task as title.
+  const openedRelay = relays[1] ?? '';
+  const opened = read([human(openedRelay), human(notice)]).s;
+  expect(opened.entries.map((e) => e.kind)).toEqual(['event', 'event']);
+  expect(opened.title).toBe(openedRelay.slice(0, 160));
 });
 
 test('a session another agent opened keeps its task as the title when a review comes back', () => {

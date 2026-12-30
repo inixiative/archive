@@ -183,13 +183,17 @@ export function typedPrompt(text: string) {
  * it (another agent, a scheduled task), and its status notices.
  */
 const t3Message = /^\[T3 Code: [^\]\n]*, not (?:from )?the user\b[^\]\n]*\]/;
+export const delegatedTask =
+  /^Delegated task \S+ (?:\(([^\n]+)\) )?in child thread \S+ \[([^\]\n]+)\](?::\s*([\s\S]*)|\.[\s\S]*)$/;
 const t3Notice =
-  /^(?:Delegated task \S+ (?:\([^\n]+\) )?in child thread \S+ \[[^\]\n]+\][:.]|Update on pull request #\d+ \(\S+\),? which T3 Code is watching for you:)/;
+  /^(?:Update on pull request #\d+ \(\S+\),? which T3 Code is watching for you:|Pull request #\d+ \(\S+\) was [^\n]+ so T3 Code stopped watching it\.|The thread you launched, \[[^\]]+\]\(t3-thread:\/\/[^\s)]+\), ended:|Continue where you left off\. Your last turn was cut short,|Note: the T3 server restarted, and this background work was cancelled)/;
 
 /** Which T3 Code relay a user message is. One a person pasted keeps its paste tag, so it is none. */
-export function t3Relay(text: string) {
+export function t3Relay(text: string): 'message' | 'notice' | undefined {
   const sent = text.replace(injectedBlock, '').trimStart();
-  return t3Message.test(sent) ? 'message' : t3Notice.test(sent) ? 'notice' : undefined;
+  if (t3Message.test(sent)) return 'message';
+  if (delegatedTask.test(sent) || t3Notice.test(sent)) return 'notice';
+  return undefined;
 }
 
 /** Codex writes a command's working directory as a `file://` URL. */
