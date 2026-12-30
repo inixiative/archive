@@ -15,17 +15,19 @@ import { z } from 'zod';
 import { UNROUTED } from './index';
 
 export const PERSONAL = 'personal';
-const projectId = z
+export const projectIdSchema = z
   .string()
   .min(1)
   .max(256)
   .refine((id) => id !== UNROUTED, `${UNROUTED} sessions stay on this machine`);
+const projectId = projectIdSchema;
 const cleanupMode = z.enum(['off', 'leaked', 'all']);
 /** An organization: the owner a set of projects belongs to, and where its sessions publish. */
-const organizationId = z
+export const organizationIdSchema = z
   .string()
   .regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/)
   .max(64);
+const organizationId = organizationIdSchema;
 /** A remote Archive this one syncs to directly with its server token. */
 const archiveDestination = z
   .strictObject({

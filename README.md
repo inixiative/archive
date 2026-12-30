@@ -204,11 +204,17 @@ archive sync
 archive search --remote --query 'migration'
 ```
 
-`connect` (`setup` is an alias) verifies protocol access without uploading data and writes `~/.local/share/archive/config/destinations.json`, storing only `tokenFile` or `tokenEnv` (never the token value). The bundled Compose server runs `archive serve --sync`, publishing queued outbox changes every 30 seconds with exponential backoff (30 seconds to 30 minutes) on failures.
+`connect` verifies protocol access without uploading data and writes `~/.local/share/archive/config/destinations.json`, storing only `tokenFile` or `tokenEnv` (never the token value). The bundled Compose server runs `archive serve --sync`, publishing queued outbox changes every 30 seconds with exponential backoff (30 seconds to 30 minutes) on failures.
 
 ### Connecting through Kingdom
 
-For account-based access and shared team libraries, pair your local Archive with a Kingdom server using a [Signet](https://github.com/inixiative/signet) credential (`sessions.write` and `sessions.delete`):
+For one-command local setup with Kingdom (starting the local Docker Archive if needed, pairing with Kingdom, requesting explicit capture consent, configuring collectors and router, and enabling scoped project publishing):
+
+```sh
+archive setup --kingdom https://api.kingdom.example --organization acme --project-id my-app --project-root . --kingdom-project-id 01950000-0000-7000-8000-000000000004
+```
+
+Or run the individual steps manually to pair your local Archive with a Kingdom server using a [Signet](https://github.com/inixiative/signet) credential (`sessions.write` and `sessions.delete`):
 
 ```sh
 archive pair --kingdom https://api.kingdom.example --name "Work laptop" --organization acme

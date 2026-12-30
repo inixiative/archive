@@ -15,6 +15,7 @@ const load = (module: string) => {
 
 test('the CLI and the delivery client load where no database client was generated', () => {
   expect(load('../src/cli.ts')).toEqual({ exitCode: 0, stderr: '' });
+  expect(load('../src/setup.ts')).toEqual({ exitCode: 0, stderr: '' });
   expect(load('../src/client.ts')).toEqual({ exitCode: 0, stderr: '' });
   // The server does need it, which shows the stand-in is in place.
   expect(load('../src/server.ts').stderr).toContain('@prisma/client was imported');
