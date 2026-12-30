@@ -457,6 +457,8 @@ const relays = [
   'Update on pull request #84 (https://github.com/o/r/pull/84) which T3 Code is watching for you:\n- Passed.',
   'Pull request #461 (https://github.com/o/r/pull/461) was merged into main by someone so T3 Code stopped watching it.',
   'The thread you launched, [Label](t3-thread://v2/a/b), ended: completed.',
+  'Delegated task finished. Read the result with task_status {"taskId":"node:a"}',
+  'Delegated tasks finished. Call task_status once per taskId in ["node:a","node:b"]',
   'Continue where you left off. Your last turn was cut short, so please finish.',
   'Note: the T3 server restarted, and this background work was cancelled before completion.',
 ];
@@ -466,23 +468,39 @@ const typedRequests = [
   `<pasted_content id="1">\n${relays[0]}\n</pasted_content>\nWhy did it say this?`,
   '[T3 Code: the sidebar] is broken',
   'Delegated task results should be events',
+  'Delegated task finished. Read the result with me',
   'Delegated task node:a is stuck in child thread thread:a',
   'Update on pull request #84: I merged it',
   'Continue where you left off',
 ];
-const codexKinds = (originator: string, texts: string[]) =>
-  importTranscript(
-    [
-      { type: 'session_meta', payload: { id: 'codex', originator, source: 'vscode' } },
+function codexFixture() {
+  const { home, snapshot, seed } = fixture();
+  const { sourceId, sessionId } = snapshot();
+  function read(
+    texts: string[],
+    { originator = 'T3 Code', source = 'vscode' as unknown, directory = '.codex/sessions' } = {},
+  ) {
+    const raw = [
+      { type: 'session_meta', payload: { id: sessionId, originator, source } },
       ...texts.map((text) => ({
         type: 'response_item',
         payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
       })),
     ]
       .map((row) => JSON.stringify(row))
-      .join('\n'),
-    { source: 'codex', sourceId: crypto.randomUUID() },
-  ).entries.map((e) => e.kind);
+      .join('\n');
+    const queued: QueuedPrompt[] = [];
+    const original = importTranscript(raw, { source: 'codex', sourceId });
+    const s = importTranscript(raw, { source: 'codex', sourceId, queued });
+    const digest = attributeT3Requests(s, join(home, directory), home, queued);
+    return { original, s, digest, kinds: s.entries.map((e) => e.kind) as string[] };
+  }
+  return {
+    read,
+    seed: (rows: Parameters<typeof seed>[0]) =>
+      seed(rows.map((r) => ({ provider: 'codex', ...r }))),
+  };
+}
 
 test('T3 relays are events in every harness without T3 metadata, and lookalikes a person typed are not', () => {
   const { read, human } = claudeFixture();
@@ -491,7 +509,12 @@ test('T3 relays are events in every harness without T3 metadata, and lookalikes 
   expect(claude.original.entries.map((e) => e.kind) as string[]).toEqual(kinds);
   expect(claude.s.entries.map((e) => e.kind) as string[]).toEqual(kinds);
   expect(claude.s.title).toStartWith('Why does');
-  expect(codexKinds('Codex Desktop', [...relays, ...typedRequests]) as string[]).toEqual(kinds);
+  for (const originator of ['T3 Code', 't3code_desktop']) {
+    const codex = codexFixture().read([...relays, ...typedRequests], { originator });
+    expect(codex.original.entries.map((e) => e.kind) as string[]).toEqual(kinds);
+    expect(codex.kinds).toEqual(kinds);
+    expect(codex.s.title).toStartWith('Why does');
+  }
   const wrapped = `<system-reminder>context</system-reminder>\n${relays[0]}`;
   expect(read([human(wrapped)]).s.entries[0]?.kind).toBe('event');
   const { home, history, snapshot } = fixture();
@@ -553,4 +576,62 @@ test('an unwrapped Antigravity relay keeps its review label, and a person’s co
     ['event', 'steps:0:t3-review'],
     ['user', 'steps:1'],
   ]);
+});
+
+test('a relay pasted into Codex outside T3 Code stays the person’s', () => {
+  const { read, seed } = codexFixture();
+  seed([{ text: report, author: 'agent', origin: 'server' }]);
+  for (const originator of ['Codex Desktop', 'codex_cli_rs'])
+    expect(new Set(read([...relays, report], { originator }).kinds)).toEqual(new Set(['user']));
+});
+
+test('a scripted, subagent or unknown Codex session has no human turns, T3 Code’s own included', () => {
+  const { read, seed } = codexFixture();
+  seed([{ text: 'build it' }]);
+  const texts = ['build it', relays[0] ?? ''];
+  for (const host of [
+    { originator: 'codex_exec' },
+    { originator: 'codex_sdk_ts' },
+    { originator: 'codex_mcp_server' },
+    { originator: 'inixiative-bench' },
+    { originator: 'T3 Codex' },
+    { originator: 'T3 Code', source: 'exec' },
+    { originator: 'T3 Code', source: { subagent: { other: 'guardian' } } },
+    { originator: 'Codex Desktop', source: { subagent: { thread_spawn: {} } } },
+  ])
+    expect(read(texts, host).kinds).toEqual(['event', 'event']);
+});
+
+test('T3 records settle who sent a Codex turn, in the default history and for its provider only', () => {
+  const { read, seed } = codexFixture();
+  const notice = 'Scheduled check finished with no issues.';
+  const [relay = ''] = relays;
+  seed([
+    { text: notice, author: 'agent', origin: 'server' },
+    { text: relay },
+    { text: report, author: 'agent', origin: 'server' },
+    { text: 'answered', origin: 'server' },
+    { text: 'elsewhere', author: 'agent', origin: 'server', provider: 'claudeAgent' },
+  ]);
+  const texts = [notice, relay, report, 'answered', 'elsewhere', 'unrecorded'];
+  const { original, s, digest, kinds } = read(texts);
+  expect(kinds).toEqual(['event', 'user', 'event', 'user', 'user', 'user']);
+  expect(s.entries[2]).toMatchObject({
+    text: 'Internal review — Review list query\nAPPROVE on abc1234',
+    sourceRef: 'line:4:t3-review',
+  });
+  expect(s.title).toBe(relay.slice(0, 160));
+  expect(digest).toBe(transcriptDigest(original));
+  const other = read(texts, { directory: '.config/codex/sessions' });
+  expect(other.s.entries).toEqual(original.entries);
+  expect(other.digest).toBeUndefined();
+});
+
+test('a Codex session another agent opened has no human turn and keeps its task as the title', () => {
+  const { read, seed } = codexFixture();
+  const [relay = ''] = relays;
+  seed([{ text: 'Fix the label.', author: 'agent', origin: 'mcp' }]);
+  const { s, kinds } = read(['<environment_context>cwd</environment_context>', relay]);
+  expect(kinds).toEqual(['event', 'event']);
+  expect(s.title).toBe(relay.slice(0, 160));
 });

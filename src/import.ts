@@ -186,7 +186,7 @@ const t3Message = /^\[T3 Code: [^\]\n]*, not (?:from )?the user\b[^\]\n]*\]/;
 export const delegatedTask =
   /^Delegated task \S+ (?:\(([^\n]+)\) )?in child thread \S+ \[([^\]\n]+)\](?::\s*([\s\S]*)|\.[\s\S]*)$/;
 const t3Notice =
-  /^(?:Update on pull request #\d+ \(\S+\),? which T3 Code is watching for you:|Pull request #\d+ \(\S+\) was [^\n]+ so T3 Code stopped watching it\.|The thread you launched, \[[^\]]+\]\(t3-thread:\/\/[^\s)]+\), ended:|Continue where you left off\. Your last turn was cut short,|Note: the T3 server restarted, and this background work was cancelled)/;
+  /^(?:Update on pull request #\d+ \(\S+\),? which T3 Code is watching for you:|Pull request #\d+ \(\S+\) was [^\n]+ so T3 Code stopped watching it\.|The thread you launched, \[[^\]]+\]\(t3-thread:\/\/[^\s)]+\), ended:|Delegated tasks? finished\. (?:Read the result with task_status \{|Call task_status once per taskId in \[)|Continue where you left off\. Your last turn was cut short,|Note: the T3 server restarted, and this background work was cancelled)/;
 
 /** Which T3 Code relay a user message is. One a person pasted keeps its paste tag, so it is none. */
 export function t3Relay(text: string): 'message' | 'notice' | undefined {
@@ -195,6 +195,9 @@ export function t3Relay(text: string): 'message' | 'notice' | undefined {
   if (delegatedTask.test(sent) || t3Notice.test(sent)) return 'notice';
   return undefined;
 }
+
+/** The originators T3 Code gives its Codex sessions, its older name included. */
+const t3Originators = ['T3 Code', 't3code_desktop'];
 
 /** Codex writes a command's working directory as a `file://` URL. */
 const codexDirectory = (cwd: unknown) => {
@@ -260,6 +263,7 @@ export function importTranscriptLines(
   const museIntents = new Set<string>();
   // A Codex session started by a script (codex exec, a custom originator) has no typed prompts.
   let scripted = false;
+  let t3Codex = false;
   let metaSeen = false;
   let lineage: ArchiveLineage | undefined;
   let copiedHistory = false;
@@ -316,8 +320,10 @@ export function importTranscriptLines(
       metaSeen = true;
       // Subagent and guardian threads, and `codex exec`, are driven by an agent or a script.
       const { originator, source } = meta;
+      t3Codex = t3Originators.includes(originator);
       if (typeof originator === 'string')
-        scripted = !/^codex/i.test(originator) || /^codex_(?:exec|sdk|mcp)/.test(originator);
+        scripted =
+          !t3Codex && (!/^codex/i.test(originator) || /^codex_(?:exec|sdk|mcp)/.test(originator));
       const spawn =
         source && typeof source === 'object' && 'subagent' in source
           ? source.subagent?.thread_spawn
@@ -406,11 +412,10 @@ export function importTranscriptLines(
             ? row.payload?.semantic_kind?.kind !== 'chat'
             : row.payload?.kind === 'run' && row.payload.event?.kind === 'started'
           : scripted && row.type === 'response_item' && row.payload?.role === 'user';
-    // Claude Code names its host, so a relay pasted into its own terminal is still the person's.
-    const relay = (content: string) =>
-      options.source !== 'claude-code' || row.entrypoint === 't3-code'
-        ? t3Relay(content)
-        : undefined;
+    // Claude Code and Codex name their host, so a relay pasted outside T3 Code is still the person's.
+    const fromT3 = options.source === 'claude-code' ? row.entrypoint === 't3-code' : t3Codex;
+    const namedHost = options.source === 'claude-code' || options.source === 'codex';
+    const relay = (content: string) => (!namedHost || fromT3 ? t3Relay(content) : undefined);
     // User text is a user entry only when the person typed it; markers and injected blocks are events.
     const textKind = (role: 'user' | 'assistant', content: unknown) =>
       role === 'user' &&
@@ -494,8 +499,7 @@ export function importTranscriptLines(
       const entry = entries.at(-1);
       if (
         options.queued &&
-        options.source === 'claude-code' &&
-        row.entrypoint === 't3-code' &&
+        fromT3 &&
         !written &&
         (entry?.kind === 'user' || (entry?.kind === 'event' && relay(content)))
       )

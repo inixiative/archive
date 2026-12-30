@@ -87,10 +87,15 @@ function markReview(entry: ArchiveEntry, text: string) {
   entry.text = text;
 }
 
-function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: QueuedPrompt[]) {
+function attributeQueued(
+  snapshot: ArchiveSnapshot,
+  home: string,
+  provider: 'claudeAgent' | 'codex',
+  queued: QueuedPrompt[],
+) {
   if (!queued.length) return;
   const native = transcriptDigest(snapshot);
-  const matches = matchesFor(home, snapshot.sessionId, 'claudeAgent');
+  const matches = matchesFor(home, snapshot.sessionId, provider);
   const existing = new Set(
     snapshot.entries.filter((e) => e.kind === 'user' || e.kind === 'event').map((e) => e.text),
   );
@@ -158,6 +163,11 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
   return native;
 }
 
+const QUEUED_HOSTS = {
+  'claude-code': ['claudeAgent', '.claude/projects'],
+  codex: ['codex', '.codex/sessions'],
+} as const;
+
 /** T3 gives agents and people the same envelope. Only the local run can identify its author. */
 export function attributeT3Requests(
   snapshot: ArchiveSnapshot,
@@ -167,9 +177,16 @@ export function attributeT3Requests(
 ) {
   if (snapshot.lineage) return;
   const history = resolve(directory);
-  if (snapshot.source === 'claude-code') {
-    const beside = history === join(home, '.claude/projects');
-    return attributeClaude(snapshot, home, beside ? queued : queued.filter((q) => q.human));
+  const host = QUEUED_HOSTS[snapshot.source as keyof typeof QUEUED_HOSTS];
+  if (host) {
+    const [provider, dir] = host;
+    const beside = history === join(home, dir);
+    return attributeQueued(
+      snapshot,
+      home,
+      provider,
+      beside ? queued : queued.filter((q) => q.human),
+    );
   }
   if (snapshot.source !== 'antigravity') return;
   if (history !== join(home, '.t3/userdata/providers/antigravity')) return;
