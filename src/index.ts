@@ -116,26 +116,14 @@ export const tokenCount = (text: string) => {
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 export const archiveKey = (snapshot: Pick<ArchiveSnapshot, 'sourceId' | 'source' | 'sessionId'>) =>
   digest(JSON.stringify([snapshot.sourceId, snapshot.source, snapshot.sessionId]));
-/** Ends the entry id of a command or file change Codex ran inside an `exec` cell. */
-export const CODEX_ITEM_SUFFIX = 'codex-item';
-
 /**
  * The transcript a snapshot was imported from, without what a collector adds around it (tags,
  * references, runtime, project, capture time): a tombstone matches on it, so a new collector, an
  * Atlas or tag change never brings a deleted session back, while a resumed one (new entries) does.
- * Codex items are left out: each repeats what an `exec` call did, and tombstones made before they
- * were imported must still match.
  */
 export const transcriptDigest = (
   snapshot: Pick<ArchiveSnapshot, 'source' | 'sessionId' | 'entries'>,
-) =>
-  digest(
-    JSON.stringify([
-      snapshot.source,
-      snapshot.sessionId,
-      snapshot.entries.filter((entry) => !entry.id.endsWith(`:${CODEX_ITEM_SUFFIX}`)),
-    ]),
-  );
+) => digest(JSON.stringify([snapshot.source, snapshot.sessionId, snapshot.entries]));
 
 export const snapshotDigest = (snapshot: ArchiveSnapshot) => {
   const { capturedAt: _, ...content } = snapshot;

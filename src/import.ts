@@ -4,7 +4,6 @@ import {
   type ArchiveLineage,
   type ArchiveSnapshot,
   archiveSnapshotSchema,
-  CODEX_ITEM_SUFFIX,
 } from './index';
 import { addInstructions, type InstructionFile } from './instructions';
 import { personToolResults } from './tool-activity';
@@ -179,19 +178,35 @@ export function typedPrompt(text: string) {
 }
 
 /** Codex writes a command's working directory as a `file://` URL. */
-const codexDirectory = (cwd: unknown) =>
-  typeof cwd === 'string' && cwd.startsWith('file:') ? fileURLToPath(cwd) : cwd;
+const codexDirectory = (cwd: unknown) => {
+  if (typeof cwd !== 'string') return undefined;
+  if (!cwd.startsWith('file:')) return cwd;
+  try {
+    return fileURLToPath(cwd);
+  } catch {
+    return undefined;
+  }
+};
 
 /** The files a Codex file change touched, as the headers of the patch that made it. */
-const codexPatch = (changes: Record<string, { type?: string; move_path?: string | null }>) =>
-  [
+const codexPatch = (changes: unknown) => {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return '';
+  return [
     '*** Begin Patch',
-    ...Object.entries(changes).flatMap(([path, { type, move_path: moved }]) => [
-      `*** ${type === 'add' ? 'Add' : type === 'delete' ? 'Delete' : 'Update'} File: ${path}`,
-      ...(moved ? [`*** Move to: ${moved}`] : []),
-    ]),
+    ...Object.entries(changes as Record<string, unknown>).flatMap(([path, value]) => {
+      if (!path || path.includes('\n') || !value || typeof value !== 'object') return [];
+      const { type, move_path: moved } = value as { type?: unknown; move_path?: unknown };
+      const label = type === 'add' ? 'Add' : type === 'delete' ? 'Delete' : 'Update';
+      return [
+        `*** ${label} File: ${path}`,
+        ...(typeof moved === 'string' && moved && !moved.includes('\n')
+          ? [`*** Move to: ${moved}`]
+          : []),
+      ];
+    }),
     '*** End Patch',
   ].join('\n');
+};
 
 export function transcriptSize(previous: number, entries: number, content: string) {
   const size = previous + Buffer.byteLength(content);
@@ -477,7 +492,7 @@ export function importTranscriptLines(
             : item.type === 'FileChange'
               ? { name: 'apply_patch', arguments: codexPatch(item.changes ?? {}) }
               : undefined;
-        if (call) add('tool-call', JSON.stringify(call), CODEX_ITEM_SUFFIX, text(item.id));
+        if (call) add('tool-call', JSON.stringify(call), 'codex-item', text(item.id));
       } else if (row.type === 'response_item') {
         const p = row.payload ?? {};
         if (p.type === 'message' && ['user', 'assistant'].includes(p.role)) {

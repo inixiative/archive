@@ -163,8 +163,6 @@ export const PROJECT_TAG_PREFIX = 'project:';
 
 /** A whole shell word that is a path: absolute, `~/…`, `./…`, `../…`, or relative with a folder. */
 const PATH_WORD = /^(?:~(?=\/|$)|\/|\.{1,2}\/|[\w@.+-]+\/)[\w@.+~/-]*$/;
-/** A directory name with no slash. */
-const BARE_NAME = /^[\w@.+][\w@.+-]*$/;
 
 /**
  * One shell command: its words, and the targets of its redirections apart from them (`>`, `>>`,
@@ -363,13 +361,7 @@ export function shellAccess(script: string, cwd?: string): ShellAccess {
         continue;
       const value =
         raw.startsWith('-') && raw.includes('=') ? raw.slice(raw.indexOf('=') + 1) : raw;
-      // `cd repo` and `git -C repo` name a directory without a slash.
-      const directory =
-        (words[0] === 'cd' && i === 1) || (words[0] === 'git' && words[1] === '-C' && i === 2);
-      const path =
-        PATH_WORD.test(value) || (directory && BARE_NAME.test(value))
-          ? absoluteWord(value, at)
-          : undefined;
+      const path = PATH_WORD.test(value) ? absoluteWord(value, at) : undefined;
       if (path) access.paths.push(path);
     }
     for (const word of [...reads, ...writes]) {
@@ -385,20 +377,29 @@ export function shellAccess(script: string, cwd?: string): ShellAccess {
     const operands = args.filter((arg) => !arg.startsWith('-'));
     if (verb === 'cd') {
       // A later relative path resolves against the directory `cd` moved to.
-      const path = args[0] ? absoluteWord(args[0], at) : undefined;
-      if (path) at = path;
+      const target = operands[0];
+      const path = target && !target.startsWith('$') ? absoluteWord(target, at) : undefined;
+      if (path) {
+        at = path;
+        access.paths.push(path);
+      }
     } else if (verb === 'git') {
       let dir = at;
       let i = 0;
       for (; i < args.length && args[i]!.startsWith('-'); i++) {
         const option = args[i]!;
-        if (option === '-C') dir = absoluteWord(args[++i] ?? '', dir) ?? dir;
-        else if (option === '--work-tree' || option === '--git-dir')
-          dir = absoluteWord(args[++i] ?? '', dir) ?? dir;
-        else if (option.startsWith('--work-tree=') || option.startsWith('--git-dir='))
-          dir = absoluteWord(option.slice(option.indexOf('=') + 1), dir) ?? dir;
-        else if (option === '-c') i++;
+        if (option === '-C') {
+          const next = args[++i];
+          if (next && !next.startsWith('$')) dir = absoluteWord(next, dir) ?? dir;
+        } else if (option === '--work-tree' || option === '--git-dir') {
+          const next = args[++i];
+          if (next && !next.startsWith('$')) dir = absoluteWord(next, dir) ?? dir;
+        } else if (option.startsWith('--work-tree=') || option.startsWith('--git-dir=')) {
+          const next = option.slice(option.indexOf('=') + 1);
+          if (next && !next.startsWith('$')) dir = absoluteWord(next, dir) ?? dir;
+        } else if (option === '-c') i++;
       }
+      if (dir && dir !== at) access.paths.push(dir);
       const sub = args[i];
       const rest = args.slice(i + 1);
       if (!sub || !GIT_WRITES.has(sub)) continue;

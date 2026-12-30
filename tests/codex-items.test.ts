@@ -2,9 +2,7 @@ import { expect, test } from 'bun:test';
 import { pathToFileURL } from 'node:url';
 import { projectTags, sessionEvidence } from '../src/evidence';
 import { importTranscript } from '../src/import';
-import { transcriptDigest } from '../src/index';
 import { toolCallAccess } from '../src/tags';
-import { freshStore } from './db';
 
 const sourceId = '1ae3ac76-faa8-4498-8072-425ab35f453c';
 const org = '/work/org';
@@ -64,6 +62,9 @@ test('a loaded exec cell tags nothing by itself; the commands it ran tag their s
     'project:kingdom',
   ]);
   expect(tags(loaded, command('i1', 'git -C archive log -1'))).toEqual(['project:archive']);
+  expect(tags(loaded, command('i1', 'git -c core.pager=cat -C archive log -1'))).toEqual([
+    'project:archive',
+  ]);
   // A variable, an option or a context count is no directory.
   expect(tags(loaded, command('i1', 'cd "$DIR"; cd -; grep -C 3 x'))).toEqual([]);
   // The workspace root itself, and prose inside a command, still tag nothing.
@@ -146,14 +147,12 @@ test('a shell given its script as an argument list runs that script; other lists
   ]);
 });
 
-test('a session deleted before its items were imported stays deleted; a resumed one comes back', async () => {
-  const before = session(loaded);
-  const after = session(loaded, command('i1', 'ls template/apps'));
-  expect(transcriptDigest(after)).toBe(transcriptDigest(before));
-  const store = await freshStore();
-  const { id } = await store.capture(before);
-  await store.delete(id);
-  expect(await store.capture(after)).toMatchObject({ changed: false, revision: 0 });
-  const resumed = session(loaded, command('i1', 'ls template/apps'), cell('cell-2', 'more()'));
-  expect(await store.capture(resumed)).toMatchObject({ changed: true });
+test('malformed item_completed records do not fail the session import', () => {
+  const snapshot = session(
+    loaded,
+    completed({ type: 'CommandExecution', id: 'bad1', command: ['ls'], cwd: 'file://host/x' }),
+    completed({ type: 'FileChange', id: 'bad2', changes: { '/work/org/template/a.ts': null } }),
+    completed({ type: 'FileChange', id: 'bad3', changes: ['not-an-object'] }),
+  );
+  expect(snapshot.entries.length).toBeGreaterThan(0);
 });
