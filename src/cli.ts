@@ -54,9 +54,8 @@ import { pairingRequest, pairWithKingdom, verifyKingdomDestination } from './kin
 import { previewImports } from './preview';
 import { ArchiveClient, DEFAULT_URL } from './remote';
 import {
-  formatPairingReview,
   initLocalArchiveHome,
-  openBrowserUrl,
+  pairingCallbacks,
   readArchiveToken,
   runLocalArchiveCompose,
   SetupError,
@@ -336,19 +335,10 @@ export async function runCli(args = Bun.argv.slice(2)) {
           libraries: v.library,
           destinations: readRouting(config).destinations,
         }),
-        onReview: (review) => {
-          console.error(formatPairingReview(review));
-          if (!v['no-open']) openBrowserUrl(review.review);
-        },
-        onError: (error) =>
-          console.error(`Still waiting: ${error instanceof Error ? error.message : String(error)}`),
-        confirmOwner: async ({ ownerName }) => {
-          if (v.yes) return true;
-          if (!process.stdin.isTTY)
-            throw new Error(`Registered with ${ownerName}; rerun with --yes to accept it`);
-          const answer = prompt(`Kingdom registered this Archive with ${ownerName}. Accept? [y/N]`);
-          return /^y(es)?$/i.test(answer?.trim() ?? '');
-        },
+        ...pairingCallbacks({
+          openBrowser: !v['no-open'],
+          yes: Boolean(v.yes),
+        }),
       }),
     );
     return;
@@ -357,19 +347,24 @@ export async function runCli(args = Bun.argv.slice(2)) {
     if (!v.kingdom) throw new SetupError('setup requires --kingdom KINGDOM_API_URL');
     if (v['project-root'] && v['project-root'].length > 1)
       throw new SetupError('setup accepts at most one --project-root');
-    const sources = v.source
-      ? v.source
-          .split(',')
-          .map((entry) => entry.trim())
-          .filter(Boolean)
-          .map((entry) => {
-            if (!isTranscriptSource(entry))
-              throw new SetupError(
-                `Invalid --source "${entry}"; expected codex, claude-code, muse, or antigravity`,
-              );
-            return entry;
-          })
-      : undefined;
+    let sources: TranscriptSource[] | undefined;
+    if (v.source !== undefined) {
+      const entries = v.source
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      if (entries.length === 0)
+        throw new SetupError(
+          'Invalid --source; expected one or more of codex, claude-code, muse, or antigravity',
+        );
+      sources = entries.map((entry) => {
+        if (!isTranscriptSource(entry))
+          throw new SetupError(
+            `Invalid --source "${entry}"; expected codex, claude-code, muse, or antigravity`,
+          );
+        return entry;
+      });
+    }
     output(
       await setupArchive({
         kingdom: v.kingdom,
@@ -384,7 +379,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         ...(v['project-id'] ? { projectId: v['project-id'] } : {}),
         ...(v['project-root']?.[0] ? { projectRoot: v['project-root'][0] } : {}),
         ...(v['kingdom-project-id'] ? { kingdomProjectId: v['kingdom-project-id'] } : {}),
-        ...(sources?.length ? { sources } : {}),
+        ...(sources ? { sources } : {}),
         openBrowser: !v['no-open'],
         yes: Boolean(v.yes),
         installAgents: !v['no-agents'],

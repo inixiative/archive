@@ -1,20 +1,22 @@
 import { expect, test } from 'bun:test';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifySignetProof } from '@inixiative/signet';
 import { requestRegistrationSchema } from '@inixiative/signet/contracts';
 import { type AgentsConfig, readAgents, writeAgents } from '../src/agents';
 import { runCli } from '../src/cli';
-import { destinationsFile, readRouting, setOrganization } from '../src/config';
-import type { ArchiveLibrary } from '../src/remote';
 import {
-  formatPairingReview,
-  openBrowserUrl,
-  selectArchiveLibrary,
-  setupArchive,
-} from '../src/setup';
+  connectDestination,
+  destinationsFile,
+  PERSONAL,
+  readRouting,
+  setOrganization,
+  setPublish,
+} from '../src/config';
+import type { ArchiveLibrary } from '../src/remote';
+import { formatPairingReview, openBrowserUrl, SetupError, setupArchive } from '../src/setup';
 
 interface FakeKingdomOptions {
   ownerName?: string;
@@ -203,6 +205,7 @@ test('setupArchive runs end-to-end happy path and is idempotent on re-run', asyn
       {
         kingdom: kingdom.url,
         home,
+        url: 'http://127.0.0.1:4799',
         organization: 'acme',
         projectId: 'my-app',
         projectRoot,
@@ -278,6 +281,7 @@ test('setupArchive runs end-to-end happy path and is idempotent on re-run', asyn
 
     const agents = readAgents(join(home, 'agents.json'));
     expect(agents).toEqual({
+      server: { url: 'http://127.0.0.1:4799' },
       collectors: [
         {
           name: 'my-app-claude-code',
@@ -378,6 +382,39 @@ test('setupArchive runs end-to-end happy path and is idempotent on re-run', asyn
   }
 });
 
+test('setupArchive fails fast before Docker or pairing in non-TTY without --yes', async () => {
+  if (process.stdin.isTTY) return;
+  const kingdom = fakeKingdom();
+  const { root, home, projectRoot } = makeTempWorkspace();
+  let dockerChecked = false;
+  try {
+    await expect(
+      setupArchive(
+        {
+          kingdom: kingdom.url,
+          home,
+          projectId: 'my-app',
+          projectRoot,
+        },
+        {
+          checkDocker: () => {
+            dockerChecked = true;
+            return true;
+          },
+          sourceId: async () => Bun.randomUUIDv7(),
+          socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
+        },
+      ),
+    ).rejects.toThrow('rerun with --yes');
+
+    expect(dockerChecked).toBe(false);
+    expect(kingdom.state.actions).toEqual([]);
+  } finally {
+    kingdom.server.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('setupArchive fails fast before pairing when Docker is not running', async () => {
   const kingdom = fakeKingdom();
   const { root, home, projectRoot } = makeTempWorkspace();
@@ -411,20 +448,24 @@ test('setupArchive fails fast before pairing when Docker is not running', async 
   }
 });
 
-test('declining capture consent still saves pairing and destination while keeping publish off', async () => {
+test('declining capture consent leaves organizations, destinations, publish, and agents untouched even when publish is already on', async () => {
   const kingdom = fakeKingdom();
   const { root, home, projectRoot, historyRoot } = makeTempWorkspace();
   const kingdomProjectId = Bun.randomUUIDv7();
+  const configFile = destinationsFile(home);
+  setOrganization(configFile, { id: 'existing', projects: ['existing-app'] });
+  setPublish(configFile, 'on');
+  const routingBefore = readRouting(configFile);
+  let installAgentsCalled = false;
   try {
     const result = await setupArchive(
       {
         kingdom: kingdom.url,
         home,
-        projectId: 'my-app',
+        projectId: 'unconsented-app',
         projectRoot,
         kingdomProjectId,
         openBrowser: false,
-        installAgents: false,
       },
       {
         checkDocker: () => true,
@@ -434,23 +475,151 @@ test('declining capture consent still saves pairing and destination while keepin
         confirmOwner: async () => true,
         confirmCapture: async () => false,
         historyDirectory: (source) => join(historyRoot, 'missing', source),
+        installAgents: () => {
+          installAgentsCalled = true;
+          return { platform: 'darwin', dir: root, loaded: [], unchanged: [], removed: [] };
+        },
+        platform: 'darwin',
         socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
       },
     );
 
     expect(result.published).toBe(false);
-    expect(result.publish).toBe('off');
-    expect(result.collectors).toEqual(['my-app-claude-code']);
-    const routing = readRouting(destinationsFile(home));
-    expect(routing.destinations).toHaveLength(1);
-    expect(routing.organizations).toEqual([
+    expect(result.destination).toBeNull();
+    expect(result.collectors).toEqual([]);
+    expect(result.agentsInstalled).toBe(false);
+    expect(installAgentsCalled).toBe(false);
+    expect(readRouting(configFile)).toEqual(routingBefore);
+    expect(existsSync(join(home, 'agents.json'))).toBe(false);
+  } finally {
+    kingdom.server.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('publish wiring preserves global on, preserves another organization scope, and handles changed kingdomProjectId without crashing', async () => {
+  const kingdom = fakeKingdom();
+  const { root, home, projectRoot, historyRoot } = makeTempWorkspace();
+  const historyDirectory = (source: string) => join(historyRoot, 'missing', source);
+  const commonDeps = {
+    checkDocker: () => true,
+    checkClaude: () => true,
+    sourceId: async () => Bun.randomUUIDv7(),
+    onReview: () => {},
+    historyDirectory,
+    socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
+  };
+
+  try {
+    // 1. Existing global `publish: 'on'` stays `'on'` instead of being narrowed.
+    const homeOn = join(home, 'global-on');
+    mkdirSync(homeOn, { recursive: true, mode: 0o700 });
+    setPublish(destinationsFile(homeOn), 'on');
+    const firstId = Bun.randomUUIDv7();
+    const onResult = await setupArchive(
       {
-        id: 'acme-corp',
-        projects: ['my-app'],
-        kingdomProjects: { 'my-app': kingdomProjectId },
+        kingdom: kingdom.url,
+        home: homeOn,
+        projectId: 'my-app',
+        projectRoot,
+        kingdomProjectId: firstId,
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
       },
-    ]);
-    expect(routing.publish).toBe('off');
+      commonDeps,
+    );
+    expect(onResult.published).toBe(true);
+    expect(onResult.publish).toBe('on');
+    expect(readRouting(destinationsFile(homeOn)).publish).toBe('on');
+
+    // 2. Existing scoped publish bound to another organization stays untouched with a warning.
+    const homeOtherScope = join(home, 'other-scope');
+    mkdirSync(homeOtherScope, { recursive: true, mode: 0o700 });
+    const otherConfig = destinationsFile(homeOtherScope);
+    const otherIntegrationId = Bun.randomUUIDv7();
+    const otherResourceId = Bun.randomUUIDv7();
+    const otherProjectUuid = Bun.randomUUIDv7();
+    setOrganization(otherConfig, {
+      id: 'other-org',
+      projects: ['other-app'],
+      kingdomProjects: { 'other-app': otherProjectUuid },
+    });
+    connectDestination(otherConfig, {
+      kind: 'kingdom',
+      organizationId: 'other-org',
+      url: kingdom.url,
+      credentialFile: '/tmp/other-signet.json',
+      integrationId: otherIntegrationId,
+      resourceId: otherResourceId,
+    });
+    const otherScope = {
+      organizationId: 'other-org',
+      integrationId: otherIntegrationId,
+      resourceId: otherResourceId,
+      projectIds: [otherProjectUuid],
+    };
+    setPublish(otherConfig, otherScope);
+    const otherScopeResult = await setupArchive(
+      {
+        kingdom: kingdom.url,
+        home: homeOtherScope,
+        projectId: 'my-app',
+        projectRoot,
+        kingdomProjectId: Bun.randomUUIDv7(),
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    expect(otherScopeResult.published).toBe(false);
+    expect(otherScopeResult.publish).toEqual(otherScope);
+    expect(readRouting(otherConfig).publish).toEqual(otherScope);
+    expect(
+      otherScopeResult.warnings.some(
+        (warning) => warning.includes('other-org') && warning.includes('archive publish on'),
+      ),
+    ).toBe(true);
+
+    // 3. Re-running setup for the same project with a changed kingdomProjectId drops the stale UUID cleanly.
+    const homeChanged = join(home, 'changed-project');
+    mkdirSync(homeChanged, { recursive: true, mode: 0o700 });
+    const initialUuid = Bun.randomUUIDv7();
+    const replacementUuid = Bun.randomUUIDv7();
+    await setupArchive(
+      {
+        kingdom: kingdom.url,
+        home: homeChanged,
+        projectId: 'my-app',
+        projectRoot,
+        kingdomProjectId: initialUuid,
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    const changed = await setupArchive(
+      {
+        kingdom: kingdom.url,
+        home: homeChanged,
+        projectId: 'my-app',
+        projectRoot,
+        kingdomProjectId: replacementUuid,
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    expect(changed.published).toBe(true);
+    expect(changed.publish).toEqual({
+      organizationId: 'acme-corp',
+      integrationId: kingdom.defaultLibrary.integrationId,
+      resourceId: kingdom.defaultLibrary.resourceId,
+      projectIds: [replacementUuid],
+    });
   } finally {
     kingdom.server.stop(true);
     rmSync(root, { recursive: true, force: true });
@@ -490,7 +659,7 @@ test('confirming capture without kingdomProjectId leaves publish unchanged with 
   }
 });
 
-test('library selection errors cleanly for 0 libraries and disambiguates multiple libraries', async () => {
+test('library selection validates explicit --library even with 1 returned library and disambiguates multiple', async () => {
   const libA: ArchiveLibrary = {
     integrationId: Bun.randomUUIDv7(),
     resourceId: Bun.randomUUIDv7(),
@@ -502,18 +671,21 @@ test('library selection errors cleanly for 0 libraries and disambiguates multipl
     name: 'Secondary Archive',
   };
 
-  expect(() => selectArchiveLibrary([])).toThrow('No Archive library write grant');
-  expect(selectArchiveLibrary([libA])).toEqual(libA);
-  expect(() => selectArchiveLibrary([libA, libB])).toThrow(
-    `Primary Archive (${libA.resourceId}), Secondary Archive (${libB.resourceId})`,
-  );
-  expect(selectArchiveLibrary([libA, libB], [libB.resourceId])).toEqual(libB);
-  expect(selectArchiveLibrary([libA, libB], ['Secondary Archive'])).toEqual(libB);
-
   const emptyKingdom = fakeKingdom({ libraries: [] });
+  const singleKingdom = fakeKingdom({ libraries: [libA] });
   const multiKingdom = fakeKingdom({ libraries: [libA, libB] });
   const { root, home, projectRoot, historyRoot } = makeTempWorkspace();
+  const commonDeps = {
+    checkDocker: () => true,
+    checkClaude: () => true,
+    sourceId: async () => Bun.randomUUIDv7(),
+    onReview: () => {},
+    historyDirectory: (source: string) => join(historyRoot, 'missing', source),
+    socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
+  };
+
   try {
+    // 0 approved libraries
     await expect(
       setupArchive(
         {
@@ -525,16 +697,28 @@ test('library selection errors cleanly for 0 libraries and disambiguates multipl
           installAgents: false,
           yes: true,
         },
-        {
-          checkDocker: () => true,
-          checkClaude: () => true,
-          sourceId: async () => Bun.randomUUIDv7(),
-          onReview: () => {},
-          socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
-        },
+        commonDeps,
       ),
     ).rejects.toThrow('No Archive library write grant');
 
+    // 1 approved library, but explicit --library does not match it
+    await expect(
+      setupArchive(
+        {
+          kingdom: singleKingdom.url,
+          home: join(home, 'single-mismatch'),
+          libraries: ['Nonexistent Archive'],
+          projectId: 'my-app',
+          projectRoot,
+          openBrowser: false,
+          installAgents: false,
+          yes: true,
+        },
+        commonDeps,
+      ),
+    ).rejects.toThrow(`Primary Archive (${libA.resourceId})`);
+
+    // Multiple libraries without --library
     await expect(
       setupArchive(
         {
@@ -546,22 +730,98 @@ test('library selection errors cleanly for 0 libraries and disambiguates multipl
           installAgents: false,
           yes: true,
         },
-        {
-          checkDocker: () => true,
-          checkClaude: () => true,
-          sourceId: async () => Bun.randomUUIDv7(),
-          onReview: () => {},
-          socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
-        },
+        commonDeps,
       ),
-    ).rejects.toThrow(libB.resourceId);
+    ).rejects.toThrow(
+      `Primary Archive (${libA.resourceId}), Secondary Archive (${libB.resourceId})`,
+    );
 
-    const picked = await setupArchive(
+    // Conflicting multiple --library selectors matching 2 distinct libraries
+    await expect(
+      setupArchive(
+        {
+          kingdom: multiKingdom.url,
+          home: join(home, 'multi-conflict'),
+          libraries: [libA.resourceId, libB.resourceId],
+          projectId: 'my-app',
+          projectRoot,
+          openBrowser: false,
+          installAgents: false,
+          yes: true,
+        },
+        commonDeps,
+      ),
+    ).rejects.toThrow('did not uniquely match');
+
+    // Matching by name selects Secondary Archive
+    const pickedByName = await setupArchive(
       {
         kingdom: multiKingdom.url,
-        home: join(home, 'multi-ok'),
+        home: join(home, 'multi-name'),
         libraries: ['Secondary Archive'],
         projectId: 'my-app',
+        projectRoot,
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    expect(pickedByName.library).toEqual(libB);
+
+    // Matching by UUID selects Secondary Archive
+    const pickedById = await setupArchive(
+      {
+        kingdom: multiKingdom.url,
+        home: join(home, 'multi-id'),
+        libraries: [libB.resourceId],
+        projectId: 'my-app',
+        projectRoot,
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    expect(pickedById.library).toEqual(libB);
+  } finally {
+    emptyKingdom.server.stop(true);
+    singleKingdom.server.stop(true);
+    multiKingdom.server.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pairingRequest only reuses destinations for the target organization and never leaks other org or personal libraries', async () => {
+  const orgB = fakeKingdom({ ownerName: 'Beta' });
+  const { root, home, projectRoot, historyRoot } = makeTempWorkspace();
+  const configFile = destinationsFile(home);
+  const orgALibraryId = Bun.randomUUIDv7();
+  const personalLibraryId = Bun.randomUUIDv7();
+  connectDestination(configFile, {
+    kind: 'kingdom',
+    organizationId: 'alpha',
+    url: orgB.url,
+    credentialFile: '/tmp/alpha-signet.json',
+    integrationId: Bun.randomUUIDv7(),
+    resourceId: orgALibraryId,
+  });
+  connectDestination(configFile, {
+    kind: 'kingdom',
+    organizationId: PERSONAL,
+    personalUserId: Bun.randomUUIDv7(),
+    url: orgB.url,
+    credentialFile: '/tmp/personal-signet.json',
+    integrationId: Bun.randomUUIDv7(),
+    resourceId: personalLibraryId,
+  });
+  try {
+    await setupArchive(
+      {
+        kingdom: orgB.url,
+        home,
+        organization: 'beta',
+        projectId: 'beta-app',
         projectRoot,
         openBrowser: false,
         installAgents: false,
@@ -576,10 +836,51 @@ test('library selection errors cleanly for 0 libraries and disambiguates multipl
         socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
       },
     );
-    expect(picked.library).toEqual(libB);
+
+    expect(orgB.state.requests[0]).toMatchObject({
+      owner: { ownerModel: 'Organization', organization: 'beta' },
+      resources: [
+        {
+          resourceKind: 'archiveLibrary',
+          operations: { picks: ['sessions.write', 'sessions.delete'] },
+        },
+      ],
+    });
+    expect(JSON.stringify(orgB.state.requests[0])).not.toContain(orgALibraryId);
+    expect(JSON.stringify(orgB.state.requests[0])).not.toContain(personalLibraryId);
+
+    // Re-running for alpha DOES target alpha's existing library (and still not personal's).
+    await setupArchive(
+      {
+        kingdom: orgB.url,
+        home,
+        organization: 'alpha',
+        projectId: 'alpha-app',
+        projectRoot,
+        openBrowser: false,
+        installAgents: false,
+        yes: true,
+      },
+      {
+        checkDocker: () => true,
+        checkClaude: () => true,
+        sourceId: async () => Bun.randomUUIDv7(),
+        onReview: () => {},
+        historyDirectory: (source) => join(historyRoot, 'missing', source),
+        socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
+      },
+    );
+    expect(orgB.state.requests[1]).toMatchObject({
+      resources: [
+        {
+          resourceModel: 'IntegrationResource',
+          integrationResourceId: orgALibraryId,
+          operations: { picks: ['sessions.write', 'sessions.delete'] },
+        },
+      ],
+    });
   } finally {
-    emptyKingdom.server.stop(true);
-    multiKingdom.server.stop(true);
+    orgB.server.stop(true);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -597,7 +898,6 @@ test('pairing review formats cleanly for humans with no raw JSON dump', async ()
   expect(formatted).not.toContain('{');
   expect(formatted).not.toContain('"reviewCode"');
 
-  // Verify default onReview in setupArchive writes the human-readable block to stderr.
   const kingdom = fakeKingdom();
   const { root, home, projectRoot, historyRoot } = makeTempWorkspace();
   const stderrLines: string[] = [];
@@ -636,7 +936,7 @@ test('pairing review formats cleanly for humans with no raw JSON dump', async ()
   }
 });
 
-test('openBrowserUrl opens HTTP(S) URLs best-effort and never throws', () => {
+test('openBrowserUrl opens HTTPS or loopback HTTP only, rejects credentials and non-loopback HTTP, and never throws', () => {
   const calls: string[][] = [];
   const spawn = ((argv: string[]) => {
     calls.push(argv);
@@ -647,13 +947,23 @@ test('openBrowserUrl opens HTTP(S) URLs best-effort and never throws', () => {
   expect(
     openBrowserUrl('https://kingdom.example/review', { platform: 'darwin', spawn, which }),
   ).toBe(true);
-  expect(calls).toEqual([['/usr/bin/open', 'https://kingdom.example/review']]);
+  expect(calls[0]).toEqual(['/usr/bin/open', 'https://kingdom.example/review']);
 
+  expect(openBrowserUrl('http://127.0.0.1:4000/review', { platform: 'linux', spawn, which })).toBe(
+    true,
+  );
+  expect(calls[1]).toEqual(['/usr/bin/xdg-open', 'http://127.0.0.1:4000/review']);
+
+  expect(openBrowserUrl('http://evil.example/review', { platform: 'darwin', spawn, which })).toBe(
+    false,
+  );
   expect(
-    openBrowserUrl('https://kingdom.example/review', { platform: 'linux', spawn, which }),
-  ).toBe(true);
-  expect(calls[1]).toEqual(['/usr/bin/xdg-open', 'https://kingdom.example/review']);
-
+    openBrowserUrl('https://user:pass@kingdom.example/review', {
+      platform: 'darwin',
+      spawn,
+      which,
+    }),
+  ).toBe(false);
   expect(openBrowserUrl('file:///etc/passwd', { platform: 'darwin', spawn, which })).toBe(false);
   expect(
     openBrowserUrl('https://kingdom.example/review', {
@@ -664,10 +974,20 @@ test('openBrowserUrl opens HTTP(S) URLs best-effort and never throws', () => {
       }) as unknown as typeof Bun.spawn,
     }),
   ).toBe(false);
+  expect(calls).toHaveLength(2);
 });
 
-test('CLI setup command requires --kingdom and is no longer an alias of connect', async () => {
+test('CLI setup command validates required flags, sources, and URLs with SetupError', async () => {
   await expect(runCli(['setup', '--url', 'https://archive.example'])).rejects.toThrow(
     'setup requires --kingdom KINGDOM_API_URL',
   );
+  await expect(
+    runCli(['setup', '--kingdom', 'https://kingdom.example', '--source', ',,,', '--yes']),
+  ).rejects.toThrow('Invalid --source');
+  const invalidUrl = await setupArchive({
+    kingdom: 'http://insecure.example',
+    yes: true,
+  }).catch((error) => error);
+  expect(invalidUrl).toBeInstanceOf(SetupError);
+  expect(invalidUrl.message).toContain('Invalid Kingdom URL');
 });

@@ -21,18 +21,18 @@ import {
   destinationUrl,
   isLoopbackHost,
   kingdomDirectory,
+  organizationIdSchema,
   PERSONAL,
+  projectIdSchema,
   type Routing,
   readRouting,
   setOrganization,
   setPublish,
 } from './config';
 import { isTranscriptSource, type TranscriptSource } from './import';
-import { UNROUTED } from './index';
 import { pairingRequest, pairWithKingdom } from './kingdom';
 import { ArchiveClient, type ArchiveLibrary, DEFAULT_URL } from './remote';
 
-const ORGANIZATION_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 const DEFAULT_DETECT_SOURCES: readonly TranscriptSource[] = ['claude-code', 'codex'];
 
 /** Actionable setup failure safe to display directly in CLI output without debug mode. */
@@ -68,7 +68,7 @@ export interface SetupArchiveInput {
   organization?: string;
   /** Local organization slug written to destinations.json (defaults to slugified owner). */
   organizationId?: string;
-  /** Library UUIDs or names to request and disambiguate when multiple grants exist. */
+  /** Library UUIDs or names to request and disambiguate when pairing. */
   libraries?: string[];
   /** Local project ID for collector and organization routing (defaults to basename of projectRoot). */
   projectId?: string;
@@ -96,7 +96,6 @@ export interface SetupArchiveDeps {
   onError?: (error: unknown) => void;
   confirmOwner?: (owner: { ownerName: string | null; owner: unknown }) => Promise<boolean>;
   confirmCapture?: (prompt: CaptureConsentPrompt) => Promise<boolean>;
-  detectSources?: () => TranscriptSource[];
   historyDirectory?: (source: TranscriptSource) => string;
   installAgents?: typeof installAgents;
   platform?: NodeJS.Platform;
@@ -116,7 +115,7 @@ export interface SetupArchiveResult {
   kingdomProjectId?: string;
   credentialFile: string;
   library: ArchiveLibrary;
-  destination: DescribedDestination;
+  destination: DescribedDestination | null;
   published: boolean;
   publish: Routing['publish'];
   collectors: string[];
@@ -130,14 +129,21 @@ export function formatPairingReview(review: Pick<PairingReview, 'review' | 'revi
   return `Open this link in your browser to approve this computer:\n  ${review.review}\nCode: ${review.reviewCode}`;
 }
 
-/** Best-effort open of an HTTP(S) review URL in the OS default browser; never throws. */
+/** Best-effort open of an HTTPS (or loopback HTTP) review URL in the OS default browser; never throws. */
 export function openBrowserUrl(
   url: string,
   options: { platform?: NodeJS.Platform; spawn?: typeof Bun.spawn; which?: typeof Bun.which } = {},
 ) {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (
+      parsed.username ||
+      parsed.password ||
+      (parsed.protocol !== 'https:' &&
+        !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)))
+    ) {
+      return false;
+    }
     const platform = options.platform ?? process.platform;
     const command = platform === 'darwin' ? 'open' : platform === 'linux' ? 'xdg-open' : undefined;
     if (!command) return false;
@@ -152,6 +158,43 @@ export function openBrowserUrl(
   } catch {
     return false;
   }
+}
+
+/** Shared pairing callbacks for `archive pair` and `archive setup`. */
+export function pairingCallbacks(
+  options: {
+    openBrowser?: boolean;
+    yes?: boolean;
+    onReview?: (review: PairingReview) => void;
+    onError?: (error: unknown) => void;
+    confirmOwner?: (owner: { ownerName: string | null; owner: unknown }) => Promise<boolean>;
+    openUrl?: (url: string) => Promise<boolean> | boolean;
+  } = {},
+) {
+  const openUrl = options.openUrl ?? openBrowserUrl;
+  return {
+    onReview: (review: PairingReview) => {
+      if (options.onReview) options.onReview(review);
+      else console.error(formatPairingReview(review));
+      if (options.openBrowser !== false) {
+        void Promise.resolve(openUrl(review.review)).catch(() => false);
+      }
+    },
+    onError:
+      options.onError ??
+      ((error: unknown) =>
+        console.error(`Still waiting: ${error instanceof Error ? error.message : String(error)}`)),
+    confirmOwner: async (owner: { ownerName: string | null; owner: unknown }) => {
+      if (options.yes) return true;
+      if (options.confirmOwner) return options.confirmOwner(owner);
+      const ownerLabel = owner.ownerName ?? 'this Kingdom account';
+      if (!process.stdin.isTTY) {
+        throw new SetupError(`Registered with ${ownerLabel}; rerun with --yes to accept it`);
+      }
+      const answer = prompt(`Kingdom registered this Archive with ${ownerLabel}. Accept? [y/N]`);
+      return /^y(es)?$/i.test(answer?.trim() ?? '');
+    },
+  };
 }
 
 /** Reads the local Archive server token from disk, or returns undefined if missing. */
@@ -201,13 +244,7 @@ export function runLocalArchiveCompose(
   return composeCommand.result;
 }
 
-/** Starts the local Docker Archive stack (initializing home and server token if needed). */
-export function ensureLocalArchiveUp(options: { home: string; tokenFile?: string }) {
-  return runLocalArchiveCompose('up', options);
-}
-
-/** Returns true when Docker daemon responds to `docker info`. */
-export function checkDockerAvailable() {
+function checkDockerAvailable() {
   try {
     const run = Bun.spawnSync(['docker', 'info'], {
       stdout: 'ignore',
@@ -220,13 +257,11 @@ export function checkDockerAvailable() {
   }
 }
 
-/** Returns true when the Claude CLI is available on PATH. */
-export function checkClaudeCliAvailable() {
+function checkClaudeCliAvailable() {
   return Bun.which('claude') !== null;
 }
 
-/** Converts an arbitrary display string into an identifier matching Archive's slug grammar. */
-export function slugifyIdentifier(raw: string, maxLength = 64) {
+function slugifyIdentifier(raw: string, maxLength = 64) {
   return raw
     .trim()
     .toLowerCase()
@@ -237,34 +272,35 @@ export function slugifyIdentifier(raw: string, maxLength = 64) {
     .replace(/[.-]+$/g, '');
 }
 
+function validateOrganizationId(value: string) {
+  if (value === PERSONAL || !organizationIdSchema.safeParse(value).success) {
+    throw new SetupError(
+      `Invalid organizationId "${value}": expected lowercase letters, digits, dots, or hyphens (and not "${PERSONAL}").`,
+    );
+  }
+  return value;
+}
+
 function deriveOrganizationId(input: {
   explicit?: string;
   owner: string | null;
   organization?: string;
   libraryName: string;
 }) {
-  if (input.explicit !== undefined) {
-    if (
-      input.explicit === PERSONAL ||
-      input.explicit.length > 64 ||
-      !ORGANIZATION_ID_PATTERN.test(input.explicit)
-    ) {
-      throw new SetupError(
-        `Invalid organizationId "${input.explicit}": expected lowercase letters, digits, dots, or hyphens (and not "${PERSONAL}").`,
-      );
-    }
-    return input.explicit;
-  }
+  if (input.explicit !== undefined) return validateOrganizationId(input.explicit);
   for (const candidate of [input.owner, input.organization, input.libraryName]) {
     if (!candidate) continue;
     const slug = slugifyIdentifier(candidate);
-    if (slug && slug !== PERSONAL) return slug;
+    if (slug && slug !== PERSONAL && organizationIdSchema.safeParse(slug).success) return slug;
   }
   return 'kingdom';
 }
 
-/** Selects the target hosted Archive library from the grants approved during pairing. */
-export function selectArchiveLibrary(
+function formatLibraryList(libraries: readonly ArchiveLibrary[]) {
+  return libraries.map((library) => `${library.name} (${library.resourceId})`).join(', ');
+}
+
+function selectArchiveLibrary(
   available: readonly ArchiveLibrary[],
   requested?: readonly string[],
 ): ArchiveLibrary {
@@ -273,26 +309,43 @@ export function selectArchiveLibrary(
       'No Archive library write grant (sessions.write) was approved during pairing. Re-run setup and approve access to an Archive library in Kingdom.',
     );
   }
-  if (available.length === 1 && available[0]) return available[0];
-  const selector = requested?.[0]?.trim();
-  if (selector) {
+  const selectors = (requested ?? []).map((entry) => entry.trim()).filter(Boolean);
+  if (selectors.length === 0) {
+    if (available.length === 1 && available[0]) return available[0];
+    throw new SetupError(
+      `Multiple Archive libraries are available: ${formatLibraryList(available)}. Pass --library <id-or-name> to choose one.`,
+    );
+  }
+  const matched = new Map<string, ArchiveLibrary>();
+  const unmatched: string[] = [];
+  for (const selector of selectors) {
     const exact = available.filter(
       (library) => library.resourceId === selector || library.name === selector,
     );
-    if (exact.length === 1 && exact[0]) return exact[0];
-    const caseInsensitive = available.filter(
-      (library) => library.name.toLowerCase() === selector.toLowerCase(),
-    );
-    if (caseInsensitive.length === 1 && caseInsensitive[0]) return caseInsensitive[0];
+    const hits = exact.length
+      ? exact
+      : available.filter((library) => library.name.toLowerCase() === selector.toLowerCase());
+    if (hits.length === 0) {
+      unmatched.push(selector);
+      continue;
+    }
+    for (const hit of hits) matched.set(`${hit.integrationId}:${hit.resourceId}`, hit);
   }
-  const list = available.map((library) => `${library.name} (${library.resourceId})`).join(', ');
-  throw new SetupError(
-    `Multiple Archive libraries are available: ${list}. Pass --library <id-or-name> to choose one.`,
-  );
+  if (unmatched.length > 0 || matched.size !== 1) {
+    throw new SetupError(
+      `Requested library (${selectors.join(', ')}) did not uniquely match an approved Archive library. Available: ${formatLibraryList(available)}.`,
+    );
+  }
+  const [selected] = matched.values();
+  if (!selected) {
+    throw new SetupError(
+      `Requested library (${selectors.join(', ')}) did not match an approved Archive library. Available: ${formatLibraryList(available)}.`,
+    );
+  }
+  return selected;
 }
 
-/** Detects installed transcript history directories among Claude Code and Codex, defaulting to Claude Code. */
-export function detectTranscriptSources(
+function detectTranscriptSources(
   historyDirectory: (source: TranscriptSource) => string = defaultHistoryDirectory,
 ): TranscriptSource[] {
   const detected = DEFAULT_DETECT_SOURCES.filter((source) => existsSync(historyDirectory(source)));
@@ -305,6 +358,233 @@ function collectorNameFor(projectId: string, source: TranscriptSource) {
   return `${base}${suffix}`;
 }
 
+function validateEndpointUrl(raw: string, label: string) {
+  try {
+    return destinationUrl(raw);
+  } catch (error) {
+    throw new SetupError(
+      `Invalid ${label} URL "${raw}": ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+function validateSetupInput(input: SetupArchiveInput, deps: SetupArchiveDeps) {
+  if (!input.kingdom) throw new SetupError('setup requires a Kingdom API URL (--kingdom)');
+  validateEndpointUrl(input.kingdom, 'Kingdom');
+
+  const home = resolve(input.home ?? defaultHome());
+  const configFile = input.config ? resolve(input.config) : destinationsFile(home);
+  const tokenFile = input.tokenFile ? resolve(input.tokenFile) : join(home, 'server.token');
+  const localUrl = input.url ?? process.env.ARCHIVE_URL ?? DEFAULT_URL;
+  const parsedLocalUrl = validateEndpointUrl(localUrl, 'Archive server');
+  const projectRoot = resolve(input.projectRoot ?? process.cwd());
+  const projectId = (input.projectId ?? basename(projectRoot)).trim();
+  if (!projectIdSchema.safeParse(projectId).success) {
+    throw new SetupError(
+      `Invalid projectId "${projectId}": must be a non-empty identifier other than "unrouted".`,
+    );
+  }
+  if (input.kingdomProjectId !== undefined && !z.uuid().safeParse(input.kingdomProjectId).success) {
+    throw new SetupError(`Invalid kingdomProjectId "${input.kingdomProjectId}": expected a UUID.`);
+  }
+  if (input.organizationId !== undefined) validateOrganizationId(input.organizationId);
+  if (input.sources !== undefined) {
+    if (input.sources.length === 0 || input.sources.some((source) => !isTranscriptSource(source))) {
+      throw new SetupError('sources must contain one or more valid transcript sources');
+    }
+  }
+  if (!input.yes && !deps.confirmOwner && !process.stdin.isTTY) {
+    throw new SetupError(
+      'Interactive confirmation requires a TTY; rerun with --yes in non-interactive environments.',
+    );
+  }
+  return { home, configFile, tokenFile, localUrl, parsedLocalUrl, projectRoot, projectId };
+}
+
+async function ensureLocalSourceId(options: {
+  home: string;
+  tokenFile: string;
+  localUrl: string;
+  parsedLocalUrl: URL;
+  deps: SetupArchiveDeps;
+}) {
+  const fetchSourceId = async () => {
+    if (options.deps.sourceId) return options.deps.sourceId();
+    const token = process.env.ARCHIVE_TOKEN ?? readArchiveToken(options.tokenFile);
+    if (!token) throw new Error('Local Archive is not initialized');
+    return new ArchiveClient({ url: options.localUrl, token }).sourceId();
+  };
+  try {
+    return { sourceId: await fetchSourceId(), startedLocalArchive: false };
+  } catch (error) {
+    if (!options.deps.ensureUp && !isLoopbackHost(options.parsedLocalUrl.hostname)) throw error;
+    const ensureUp = options.deps.ensureUp ?? ((args) => runLocalArchiveCompose('up', args));
+    await ensureUp({ home: options.home, tokenFile: options.tokenFile });
+    return { sourceId: await fetchSourceId(), startedLocalArchive: true };
+  }
+}
+
+async function confirmCaptureConsent(options: {
+  input: SetupArchiveInput;
+  deps: SetupArchiveDeps;
+  projectId: string;
+  projectRoot: string;
+  ownerName: string;
+  warnings: string[];
+}) {
+  const message = `Send ${options.projectId} sessions from ${options.projectRoot} to ${options.ownerName}? Personal parts stay on this computer. Past sessions are not sent.`;
+  if (options.input.yes) return true;
+  if (options.deps.confirmCapture) {
+    return options.deps.confirmCapture({
+      message,
+      projectId: options.projectId,
+      projectRoot: options.projectRoot,
+      ownerName: options.ownerName,
+    });
+  }
+  if (process.stdin.isTTY) {
+    const answer = prompt(`${message} [y/N]`);
+    return /^y(es)?$/i.test(answer?.trim() ?? '');
+  }
+  options.warnings.push(
+    'Capture consent was not confirmed in non-interactive mode; routing and publishing were left unchanged. Rerun with --yes to enable capture.',
+  );
+  return false;
+}
+
+function wireRoutingConfig(options: {
+  configFile: string;
+  organizationId: string;
+  projectId: string;
+  kingdomProjectId?: string;
+  kingdomUrl: string;
+  credentialFile: string;
+  library: ArchiveLibrary;
+  warnings: string[];
+}) {
+  const existingOrganization = readRouting(options.configFile).organizations.find(
+    (organization) => organization.id === options.organizationId,
+  );
+  const projects = [...new Set([...(existingOrganization?.projects ?? []), options.projectId])];
+  const nextKingdomProjects = {
+    ...(existingOrganization?.kingdomProjects ?? {}),
+    ...(options.kingdomProjectId ? { [options.projectId]: options.kingdomProjectId } : {}),
+  };
+  setOrganization(options.configFile, {
+    id: options.organizationId,
+    projects,
+    ...(Object.keys(nextKingdomProjects).length ? { kingdomProjects: nextKingdomProjects } : {}),
+  });
+  const destination = connectDestination(options.configFile, {
+    kind: 'kingdom',
+    organizationId: options.organizationId,
+    url: options.kingdomUrl,
+    credentialFile: options.credentialFile,
+    integrationId: options.library.integrationId,
+    resourceId: options.library.resourceId,
+  });
+
+  const currentPublish = readRouting(options.configFile).publish;
+  if (currentPublish === 'on') {
+    return { destination, publish: currentPublish, published: true };
+  }
+  if (typeof currentPublish === 'object') {
+    const sameScope =
+      currentPublish.organizationId === options.organizationId &&
+      currentPublish.integrationId === options.library.integrationId &&
+      currentPublish.resourceId === options.library.resourceId;
+    if (!sameScope) {
+      options.warnings.push(
+        `Publishing is currently scoped to organization "${currentPublish.organizationId}"; leaving publish unchanged. Run \`archive publish on\` for multi-organization publishing.`,
+      );
+      return { destination, publish: currentPublish, published: false };
+    }
+    if (!options.kingdomProjectId) {
+      options.warnings.push(
+        'Publishing was left unchanged because no --kingdom-project-id was provided. Pass --kingdom-project-id <uuid> to scope publishing to this project.',
+      );
+      return { destination, publish: currentPublish, published: false };
+    }
+    const linkedProjectIds = new Set(Object.values(nextKingdomProjects));
+    const retainedProjectIds = currentPublish.projectIds.filter((id) => linkedProjectIds.has(id));
+    const publish = setPublish(options.configFile, {
+      organizationId: options.organizationId,
+      integrationId: options.library.integrationId,
+      resourceId: options.library.resourceId,
+      projectIds: [...new Set([...retainedProjectIds, options.kingdomProjectId])],
+    });
+    return { destination, publish, published: true };
+  }
+  if (!options.kingdomProjectId) {
+    options.warnings.push(
+      'Publishing was left unchanged because no --kingdom-project-id was provided. Pass --kingdom-project-id <uuid> to scope publishing to this project.',
+    );
+    return { destination, publish: currentPublish, published: false };
+  }
+  const publish = setPublish(options.configFile, {
+    organizationId: options.organizationId,
+    integrationId: options.library.integrationId,
+    resourceId: options.library.resourceId,
+    projectIds: [options.kingdomProjectId],
+  });
+  return { destination, publish, published: true };
+}
+
+function wireProjectAgents(options: {
+  home: string;
+  agentsFile: string;
+  projectId: string;
+  projectRoot: string;
+  localUrl: string;
+  explicitUrl?: string;
+  sources?: TranscriptSource[];
+  install: boolean;
+  deps: SetupArchiveDeps;
+}) {
+  const historyDirectory = options.deps.historyDirectory ?? defaultHistoryDirectory;
+  const sources =
+    options.sources && options.sources.length > 0
+      ? [...new Set(options.sources)]
+      : detectTranscriptSources(historyDirectory);
+
+  let agents = readAgents(options.agentsFile);
+  const collectorNames: string[] = [];
+  for (const source of sources) {
+    const collectorName = collectorNameFor(options.projectId, source);
+    collectorNames.push(collectorName);
+    const existing = agents?.collectors.find((collector) => collector.name === collectorName);
+    const { catchAll: _, ...rest } = existing ?? {};
+    const projectRoots = [...new Set([...(existing?.projectRoots ?? []), options.projectRoot])];
+    agents = upsertCollector(agents, {
+      ...rest,
+      name: collectorName,
+      source,
+      directory: resolve(existing?.directory ?? historyDirectory(source)),
+      projectId: options.projectId,
+      projectRoots,
+      worktrees: true,
+    });
+  }
+  const nonDefaultServer =
+    options.explicitUrl &&
+    destinationUrl(options.explicitUrl).href !== destinationUrl(DEFAULT_URL).href
+      ? { url: options.localUrl }
+      : undefined;
+  const nextAgents: AgentsConfig = {
+    ...(agents ?? { collectors: [] }),
+    ...(nonDefaultServer ? { server: nonDefaultServer } : {}),
+    router: agents?.router ?? {},
+  };
+  const savedAgents = writeAgents(options.agentsFile, nextAgents);
+
+  const platform = options.deps.platform ?? process.platform;
+  const agentsInstalled = options.install && platform === 'darwin';
+  if (agentsInstalled) {
+    (options.deps.installAgents ?? installAgents)(savedAgents, { home: options.home });
+  }
+  return { collectors: collectorNames, routerEnabled: true, agentsInstalled };
+}
+
 /**
  * One-command Archive setup: runs preflight checks, ensures the local Archive is up, pairs with
  * Kingdom, requests explicit capture consent, wires organization/destination/scoped publishing,
@@ -314,105 +594,58 @@ export async function setupArchive(
   input: SetupArchiveInput,
   deps: SetupArchiveDeps = {},
 ): Promise<SetupArchiveResult> {
-  if (!input.kingdom) throw new SetupError('setup requires a Kingdom API URL (--kingdom)');
-  destinationUrl(input.kingdom);
-
-  const home = resolve(input.home ?? defaultHome());
-  const configFile = input.config ? resolve(input.config) : destinationsFile(home);
-  const tokenFile = input.tokenFile ? resolve(input.tokenFile) : join(home, 'server.token');
-  const localUrl = input.url ?? process.env.ARCHIVE_URL ?? DEFAULT_URL;
-  const projectRoot = resolve(input.projectRoot ?? process.cwd());
-  const projectId = (input.projectId ?? basename(projectRoot)).trim();
-  if (!projectId || projectId.length > 256 || projectId === UNROUTED) {
-    throw new SetupError(
-      `Invalid projectId "${projectId}": must be a non-empty identifier other than "${UNROUTED}".`,
-    );
-  }
-  if (input.kingdomProjectId !== undefined && !z.uuid().safeParse(input.kingdomProjectId).success) {
-    throw new SetupError(`Invalid kingdomProjectId "${input.kingdomProjectId}": expected a UUID.`);
-  }
-  if (input.organizationId !== undefined) {
-    deriveOrganizationId({ explicit: input.organizationId, owner: null, libraryName: '' });
-  }
-  if (input.sources !== undefined) {
-    if (input.sources.length === 0 || input.sources.some((source) => !isTranscriptSource(source))) {
-      throw new SetupError('sources must contain one or more valid transcript sources');
-    }
-  }
-
+  const { home, configFile, tokenFile, localUrl, parsedLocalUrl, projectRoot, projectId } =
+    validateSetupInput(input, deps);
   const warnings: string[] = [];
 
-  // 1. Preflight checks
-  const checkDocker = deps.checkDocker ?? checkDockerAvailable;
-  if (!(await checkDocker())) {
+  if (!(await (deps.checkDocker ?? checkDockerAvailable)())) {
     throw new SetupError('Docker is not running. Start Docker Desktop and try again.');
   }
-  const checkClaude = deps.checkClaude ?? checkClaudeCliAvailable;
-  if (!(await checkClaude())) {
+  if (!(await (deps.checkClaude ?? checkClaudeCliAvailable)())) {
     warnings.push(
       'Claude CLI was not found on PATH. The Archive router uses your personal Claude login to classify work vs personal session parts; install Claude Code and sign in so routing can run.',
     );
   }
 
-  // 2. Ensure local Archive is running and read its sourceId
-  const fetchSourceId = async () => {
-    if (deps.sourceId) return deps.sourceId();
-    const token = process.env.ARCHIVE_TOKEN ?? readArchiveToken(tokenFile);
-    if (!token) throw new Error('Local Archive is not initialized');
-    return new ArchiveClient({ url: localUrl, token }).sourceId();
-  };
-
-  let startedLocalArchive = false;
-  let sourceId: string;
-  try {
-    sourceId = await fetchSourceId();
-  } catch (error) {
-    if (!deps.ensureUp && !isLoopbackHost(new URL(localUrl).hostname)) throw error;
-    await (deps.ensureUp ?? ensureLocalArchiveUp)({ home, tokenFile });
-    startedLocalArchive = true;
-    sourceId = await fetchSourceId();
-  }
-
-  // 3. Pair with Kingdom
-  const openUrl = deps.openUrl ?? openBrowserUrl;
-  const currentDestinations = readRouting(configFile).destinations;
-  const request = pairingRequest({
-    kingdom: input.kingdom,
-    organization: input.organization,
-    libraries: input.libraries,
-    destinations: currentDestinations,
+  const { sourceId, startedLocalArchive } = await ensureLocalSourceId({
+    home,
+    tokenFile,
+    localUrl,
+    parsedLocalUrl,
+    deps,
   });
+
+  const targetOrganizationId =
+    input.organizationId ??
+    (input.organization ? slugifyIdentifier(input.organization) || undefined : undefined);
+  const scopedDestinations =
+    targetOrganizationId && targetOrganizationId !== PERSONAL
+      ? readRouting(configFile).destinations.filter(
+          (destination) => destination.organizationId === targetOrganizationId,
+        )
+      : [];
   const paired = await pairWithKingdom({
     kingdom: input.kingdom,
     name: input.name ?? `${hostname()} Archive`,
     sourceId,
     directory: kingdomDirectory(home),
-    request,
-    onReview: (review) => {
-      if (deps.onReview) deps.onReview(review);
-      else console.error(formatPairingReview(review));
-      if (input.openBrowser !== false) {
-        void Promise.resolve(openUrl(review.review)).catch(() => false);
-      }
-    },
-    onError:
-      deps.onError ??
-      ((error) =>
-        console.error(`Still waiting: ${error instanceof Error ? error.message : String(error)}`)),
-    confirmOwner: async (owner) => {
-      if (input.yes) return true;
-      if (deps.confirmOwner) return deps.confirmOwner(owner);
-      const ownerLabel = owner.ownerName ?? 'this Kingdom account';
-      if (!process.stdin.isTTY) {
-        throw new SetupError(`Registered with ${ownerLabel}; rerun with --yes to accept it`);
-      }
-      const answer = prompt(`Kingdom registered this Archive with ${ownerLabel}. Accept? [y/N]`);
-      return /^y(es)?$/i.test(answer?.trim() ?? '');
-    },
+    request: pairingRequest({
+      kingdom: input.kingdom,
+      organization: input.organization,
+      libraries: input.libraries,
+      destinations: scopedDestinations,
+    }),
+    ...pairingCallbacks({
+      openBrowser: input.openBrowser,
+      yes: input.yes,
+      onReview: deps.onReview,
+      onError: deps.onError,
+      confirmOwner: deps.confirmOwner,
+      openUrl: deps.openUrl,
+    }),
     socketOptions: deps.socketOptions,
   });
 
-  // 4. Select target hosted library
   const library = selectArchiveLibrary(paired.libraries, input.libraries);
   const localOrganizationId = deriveOrganizationId({
     explicit: input.organizationId,
@@ -420,116 +653,62 @@ export async function setupArchive(
     organization: input.organization,
     libraryName: library.name,
   });
-
-  // 5. Explicit capture consent (R-2026-12-11-02) before wiring publishing
+  const agentsFile = join(home, 'agents.json');
   const ownerName = paired.owner ?? input.organization ?? library.name;
-  const consentMessage = `Send ${projectId} sessions from ${projectRoot} to ${ownerName}? Personal parts stay on this computer. Past sessions are not sent.`;
-  let captureConfirmed = false;
-  if (input.yes) {
-    captureConfirmed = true;
-  } else if (deps.confirmCapture) {
-    captureConfirmed = await deps.confirmCapture({
-      message: consentMessage,
+  const captureConfirmed = await confirmCaptureConsent({
+    input,
+    deps,
+    projectId,
+    projectRoot,
+    ownerName,
+    warnings,
+  });
+
+  if (!captureConfirmed) {
+    return {
+      home,
+      configFile,
+      agentsFile,
+      sourceId,
+      startedLocalArchive,
+      owner: paired.owner,
+      organizationId: localOrganizationId,
       projectId,
       projectRoot,
-      ownerName,
-    });
-  } else if (process.stdin.isTTY) {
-    const answer = prompt(`${consentMessage} [y/N]`);
-    captureConfirmed = /^y(es)?$/i.test(answer?.trim() ?? '');
-  } else {
-    warnings.push(
-      'Capture consent was not confirmed in non-interactive mode; publishing was left unchanged. Rerun with --yes to enable publishing.',
-    );
+      ...(input.kingdomProjectId ? { kingdomProjectId: input.kingdomProjectId } : {}),
+      credentialFile: paired.credentialFile,
+      library,
+      destination: null,
+      published: false,
+      publish: readRouting(configFile).publish,
+      collectors: [],
+      routerEnabled: Boolean(readAgents(agentsFile)?.router),
+      agentsInstalled: false,
+      warnings,
+    };
   }
 
-  // 6. Wire routing config (organization, destination, and optional scoped publish)
-  const existingOrg = readRouting(configFile).organizations.find(
-    (org) => org.id === localOrganizationId,
-  );
-  const projects = [...new Set([...(existingOrg?.projects ?? []), projectId])];
-  const kingdomProjects = {
-    ...(existingOrg?.kingdomProjects ?? {}),
-    ...(input.kingdomProjectId ? { [projectId]: input.kingdomProjectId } : {}),
-  };
-  setOrganization(configFile, {
-    id: localOrganizationId,
-    projects,
-    ...(Object.keys(kingdomProjects).length ? { kingdomProjects } : {}),
-  });
-  const destination = connectDestination(configFile, {
-    kind: 'kingdom',
+  const { destination, publish, published } = wireRoutingConfig({
+    configFile,
     organizationId: localOrganizationId,
-    url: input.kingdom,
+    projectId,
+    kingdomProjectId: input.kingdomProjectId,
+    kingdomUrl: input.kingdom,
     credentialFile: paired.credentialFile,
-    integrationId: library.integrationId,
-    resourceId: library.resourceId,
+    library,
+    warnings,
   });
-
-  let publish = readRouting(configFile).publish;
-  let published = false;
-  if (captureConfirmed) {
-    if (input.kingdomProjectId) {
-      const existingForSameScope =
-        typeof publish === 'object' &&
-        publish.organizationId === localOrganizationId &&
-        publish.integrationId === library.integrationId &&
-        publish.resourceId === library.resourceId
-          ? publish.projectIds
-          : [];
-      publish = setPublish(configFile, {
-        organizationId: localOrganizationId,
-        integrationId: library.integrationId,
-        resourceId: library.resourceId,
-        projectIds: [...new Set([...existingForSameScope, input.kingdomProjectId])],
-      });
-      published = true;
-    } else {
-      warnings.push(
-        'Publishing was left unchanged because no --kingdom-project-id was provided. Pass --kingdom-project-id <uuid> to scope publishing to this project.',
-      );
-    }
-  }
-
-  // 7. Wire collectors & router in agents.json
-  const agentsFile = join(home, 'agents.json');
-  const historyDirectory = deps.historyDirectory ?? defaultHistoryDirectory;
-  const sources =
-    input.sources && input.sources.length > 0
-      ? [...new Set(input.sources)]
-      : deps.detectSources
-        ? [...new Set(deps.detectSources())]
-        : detectTranscriptSources(historyDirectory);
-
-  let agents = readAgents(agentsFile);
-  const collectorNames: string[] = [];
-  for (const source of sources) {
-    const collectorName = collectorNameFor(projectId, source);
-    collectorNames.push(collectorName);
-    const existing = agents?.collectors.find((collector) => collector.name === collectorName);
-    const { catchAll: _, ...rest } = existing ?? {};
-    const projectRoots = [...new Set([...(existing?.projectRoots ?? []), projectRoot])];
-    agents = upsertCollector(agents, {
-      ...rest,
-      name: collectorName,
-      source,
-      directory: resolve(existing?.directory ?? historyDirectory(source)),
-      projectId,
-      projectRoots,
-      worktrees: true,
-    });
-  }
-  const nextAgents: AgentsConfig = {
-    ...(agents ?? { collectors: [] }),
-    router: agents?.router ?? {},
-  };
-  const savedAgents = writeAgents(agentsFile, nextAgents);
-
-  const platform = deps.platform ?? process.platform;
-  const shouldInstallAgents = input.installAgents !== false && platform === 'darwin';
-  if (shouldInstallAgents) {
-    (deps.installAgents ?? installAgents)(savedAgents, { home });
-  }
+  const { collectors, routerEnabled, agentsInstalled } = wireProjectAgents({
+    home,
+    agentsFile,
+    projectId,
+    projectRoot,
+    localUrl,
+    explicitUrl: input.url,
+    sources: input.sources,
+    install: input.installAgents !== false,
+    deps,
+  });
 
   return {
     home,
@@ -547,9 +726,9 @@ export async function setupArchive(
     destination,
     published,
     publish,
-    collectors: collectorNames,
-    routerEnabled: true,
-    agentsInstalled: shouldInstallAgents,
+    collectors,
+    routerEnabled,
+    agentsInstalled,
     warnings,
   };
 }
