@@ -3,7 +3,13 @@ import { lstatSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BinaryReader, WireType } from '@bufbuild/protobuf/wire';
-import { EmptyTranscript, type ImportOptions, transcriptSize, typedPrompt } from './import';
+import {
+  EmptyTranscript,
+  type ImportOptions,
+  t3Relay,
+  transcriptSize,
+  typedPrompt,
+} from './import';
 import { type ArchiveEntry, archiveSnapshotSchema } from './index';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -152,7 +158,7 @@ function messages(db: Database) {
     const model = user ? undefined : models.get(integer(meta, 11) ?? 0);
     entries.push({
       id: `step-${row.idx}`,
-      kind: user ? (typedPrompt(text) ? 'user' : 'event') : 'assistant',
+      kind: user ? (typedPrompt(text) && !t3Relay(text) ? 'user' : 'event') : 'assistant',
       timestamp,
       sourceRef,
       text,

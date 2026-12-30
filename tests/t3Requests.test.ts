@@ -441,3 +441,106 @@ test('an oversized interruption does not invalidate the existing transcript', ()
   const { s, original } = read([human('start'), queuedRow(text)]);
   expect(s.entries).toEqual(original.entries);
 });
+
+const relays = [
+  '[T3 Code: the agent in T3 thread "mcp:launch:abc" sent this message, not the user.]\n\nFix the label.',
+  '[T3 Code: the agent in T3 thread "abc" on linked environment "def" sent this message, not the user.]\n\nFix it.',
+  '[T3 Code: scheduled task "scheduled-task:abc" sent this prompt, not the user typing in this chat.]\n\nCheck.',
+  "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nCheck.",
+  ...['completed', 'failed', 'cancelled'].map(
+    (status) =>
+      `Delegated task node:a (Build the (new) label) in child thread thread:a [${status}]:\nDone`,
+  ),
+  'Delegated task node:a in child thread thread:a [completed]:\nDone',
+  'Delegated task node:a (Label) in child thread thread:a [completed]. Use task_status to read it.',
+  'Update on pull request #84 (https://github.com/o/r/pull/84), which T3 Code is watching for you:\n- Passed.',
+  'Update on pull request #84 (https://github.com/o/r/pull/84) which T3 Code is watching for you:\n- Passed.',
+];
+const typedRequests = [
+  'Why does "[T3 Code: the agent in T3 thread "a" sent this message, not the user.]" count as mine?',
+  `Look at this:\n${relays[0]}`,
+  `<pasted_content id="1">\n${relays[0]}\n</pasted_content>\nWhy did it say this?`,
+  '[T3 Code: the sidebar] is broken',
+  'Delegated task results should be events',
+  'Delegated task node:a is stuck in child thread thread:a',
+  'Update on pull request #84: I merged it',
+];
+const codexKinds = (originator: string, texts: string[]) =>
+  importTranscript(
+    [
+      { type: 'session_meta', payload: { id: 'codex', originator, source: 'vscode' } },
+      ...texts.map((text) => ({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      })),
+    ]
+      .map((row) => JSON.stringify(row))
+      .join('\n'),
+    { source: 'codex', sourceId: crypto.randomUUID() },
+  ).entries.map((e) => e.kind);
+
+test('T3 relays are events in every harness without T3 metadata, and lookalikes a person typed are not', () => {
+  const { read, human } = claudeFixture();
+  const claude = read([...relays, ...typedRequests].map(human));
+  const kinds = [...relays.map(() => 'event'), ...typedRequests.map(() => 'user')];
+  expect(claude.original.entries.map((e) => e.kind) as string[]).toEqual(kinds);
+  expect(claude.s.entries.map((e) => e.kind) as string[]).toEqual(kinds);
+  expect(claude.s.title).toStartWith('Why does');
+  expect(codexKinds('Codex Desktop', [...relays, ...typedRequests]) as string[]).toEqual(kinds);
+  const wrapped = `<system-reminder>context</system-reminder>\n${relays[0]}`;
+  expect(read([human(wrapped)]).s.entries[0]?.kind).toBe('event');
+  const { home, history, snapshot } = fixture();
+  const s = snapshot(...relays);
+  attributeT3Requests(s, history, home);
+  expect(s.entries.every((e) => e.kind === 'event')).toBe(true);
+});
+
+test('a relay pasted into the Claude Code terminal stays the person’s', () => {
+  const { read, human } = claudeFixture();
+  for (const text of relays)
+    expect(read([{ ...human(text), entrypoint: 'cli' }]).s.entries[0]?.kind).toBe('user');
+});
+
+test('T3 records settle who sent a Claude turn: its notices are events, a person’s copy of a relay is not', () => {
+  const { read, human, seed } = claudeFixture();
+  const ended = 'The thread you launched, [Label](t3-thread://v2/a/b), ended: completed.';
+  const [relay = ''] = relays;
+  seed([
+    { text: ended, author: 'agent', origin: 'server' },
+    { text: relay },
+    { text: 'both' },
+    { text: 'both', author: 'agent', origin: 'server' },
+  ]);
+  const { original, s, digest } = read([ended, relay, 'both', 'unrecorded'].map(human));
+  expect(s.entries.map((e) => e.kind)).toEqual(['event', 'user', 'user', 'user']);
+  expect(s.title).toBe(relay.slice(0, 160));
+  expect(digest).toBe(transcriptDigest(original));
+  const only = read([human(ended)]).s;
+  expect(only.entries[0]).toMatchObject({ kind: 'event', text: ended, sourceRef: 'line:1' });
+  expect(only.title).toBe(only.sessionId);
+});
+
+test('a session another agent opened keeps its task as the title when a review comes back', () => {
+  const { read, human, seed } = claudeFixture();
+  seed([{ text: report, author: 'agent', origin: 'server' }]);
+  const [relay = ''] = relays;
+  const { s } = read([human(relay), human(report)]);
+  expect(s.entries.map((e) => [e.kind, e.sourceRef])).toEqual([
+    ['event', 'line:1'],
+    ['event', 'line:2:t3-review'],
+  ]);
+  expect(s.title).toBe(relay.slice(0, 160));
+});
+
+test('an unwrapped Antigravity relay keeps its review label, and a person’s copy stays theirs', () => {
+  const { home, history, snapshot, seed } = fixture();
+  const [relay = ''] = relays;
+  seed([{ text: report, author: 'agent', origin: 'server' }, { text: relay }]);
+  const s = snapshot(report, relay);
+  for (const [i, text] of [report, relay].entries()) Object.assign(s.entries[i] ?? {}, { text });
+  attributeT3Requests(s, history, home);
+  expect(s.entries.map((e) => [e.kind, e.sourceRef])).toEqual([
+    ['event', 'steps:0:t3-review'],
+    ['user', 'steps:1'],
+  ]);
+});

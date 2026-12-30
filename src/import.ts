@@ -20,6 +20,7 @@ export const isTranscriptSource = (value: unknown): value is TranscriptSource =>
 export type QueuedPrompt = {
   position: number;
   entry: ArchiveEntry;
+  /** Already in the snapshot at `position`: a T3 Code turn whose author the T3 record can settle. */
   direct?: boolean;
   /** Claude Code's own record says a person typed it. */
   human?: boolean;
@@ -175,6 +176,20 @@ export function typedPrompt(text: string) {
   )
     return undefined;
   return prompt;
+}
+
+/**
+ * T3 Code sends these in the user's role: a message under its own header saying the user did not send
+ * it (another agent, a scheduled task), and its status notices.
+ */
+const t3Message = /^\[T3 Code: [^\]\n]*, not (?:from )?the user\b[^\]\n]*\]/;
+const t3Notice =
+  /^(?:Delegated task \S+ (?:\([^\n]+\) )?in child thread \S+ \[[^\]\n]+\][:.]|Update on pull request #\d+ \(\S+\),? which T3 Code is watching for you:)/;
+
+/** Which T3 Code relay a user message is. One a person pasted keeps its paste tag, so it is none. */
+export function t3Relay(text: string) {
+  const sent = text.replace(injectedBlock, '').trimStart();
+  return t3Message.test(sent) ? 'message' : t3Notice.test(sent) ? 'notice' : undefined;
 }
 
 /** Codex writes a command's working directory as a `file://` URL. */
@@ -387,9 +402,15 @@ export function importTranscriptLines(
             ? row.payload?.semantic_kind?.kind !== 'chat'
             : row.payload?.kind === 'run' && row.payload.event?.kind === 'started'
           : scripted && row.type === 'response_item' && row.payload?.role === 'user';
+    // Claude Code names its host, so a relay pasted into its own terminal is still the person's.
+    const relay = (content: string) =>
+      options.source !== 'claude-code' || row.entrypoint === 't3-code'
+        ? t3Relay(content)
+        : undefined;
     // User text is a user entry only when the person typed it; markers and injected blocks are events.
     const textKind = (role: 'user' | 'assistant', content: unknown) =>
-      role === 'user' && (written || typeof content !== 'string' || !typedPrompt(content))
+      role === 'user' &&
+      (written || typeof content !== 'string' || !typedPrompt(content) || relay(content))
         ? 'event'
         : role;
     // Muse records microseconds.
@@ -449,7 +470,8 @@ export function importTranscriptLines(
       // A prompt someone else wrote (an expansion, a subagent's task) titles the session only when nothing was typed.
       if (!prompt && !row.isCompactSummary) {
         if (kind === 'user') prompt = typedPrompt(content);
-        else if (kind === 'event' && written) metaPrompt ??= typedPrompt(content);
+        else if (kind === 'event' && (written || relay(content) === 'message'))
+          metaPrompt ??= typedPrompt(content);
       }
       entries.push({
         id,
@@ -470,8 +492,8 @@ export function importTranscriptLines(
         options.queued &&
         options.source === 'claude-code' &&
         row.entrypoint === 't3-code' &&
-        entry?.kind === 'user' &&
-        content.startsWith('Delegated task ')
+        !written &&
+        (entry?.kind === 'user' || (entry?.kind === 'event' && relay(content)))
       )
         options.queued.push({ position: entries.length - 1, entry, direct: true });
     };

@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite';
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { type QueuedPrompt, typedPrompt } from './import';
+import { type QueuedPrompt, t3Relay, typedPrompt } from './import';
 import {
   type ArchiveEntry,
   type ArchiveSnapshot,
@@ -43,7 +43,9 @@ const opening = '</t3_code_instructions>\n\n<user_request>\n';
 const closing = '\n</user_request>';
 
 function requestOf(entry: ArchiveEntry) {
-  if (entry.kind === 'user' && !entry.text.startsWith('<t3_code_instructions>')) return entry.text;
+  const wrapped = entry.text.startsWith('<t3_code_instructions>');
+  if (!wrapped && (entry.kind === 'user' || (entry.kind === 'event' && t3Relay(entry.text))))
+    return entry.text;
   if (entry.kind !== 'event' || !entry.text.startsWith('<t3_code_instructions>\n')) return;
   const start = entry.text.indexOf(opening);
   const end = entry.text.indexOf(closing);
@@ -104,10 +106,12 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
     if (!entry || entry.id !== candidate.entry.id) continue;
     const rows = matches.get(entry.text);
     const review = reviewOf(entry.text);
-    if (!review || (rows?.length === 1 && rows[0]?.human === 1)) continue;
-    entry.kind = 'event';
+    const kind = entry.kind;
+    if (rows?.length === 1 && rows[0]?.human === 1) entry.kind = 'user';
+    else if (rows?.every((row) => row.relay === 1)) entry.kind = 'event';
+    retitle ||= entry.kind !== kind;
+    if (!review || entry.kind === 'user') continue;
     entry.text = review;
-    retitle = true;
     if (
       rows?.length === 1 &&
       rows[0]?.relay === 1 &&
@@ -147,9 +151,8 @@ function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: Queued
   }
   if (retitle || recovered.size) {
     const first = snapshot.entries.find((e) => e.kind === 'user');
-    snapshot.title = first
-      ? typedPrompt(first.text)?.slice(0, 160) || snapshot.sessionId
-      : snapshot.sessionId;
+    if (first) snapshot.title = typedPrompt(first.text)?.slice(0, 160) || snapshot.sessionId;
+    else if (retitle) snapshot.title = snapshot.sessionId;
   }
   return native;
 }

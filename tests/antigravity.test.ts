@@ -307,3 +307,24 @@ test('an Antigravity session with tool calls but no visible message is still emp
     f.dispose();
   }
 });
+
+test('an Antigravity import keeps T3 relays as events and typed text as user turns', () => {
+  const f = fixture();
+  try {
+    f.step(
+      1,
+      14,
+      proto([
+        2,
+        '[T3 Code: the agent in T3 thread "a" sent this message, not the user.]\n\nFix the label.',
+      ]),
+    );
+    f.step(2, 14, proto([2, 'Delegated task a (Label) in child thread b [completed]:\nDone']));
+    f.step(3, 14, proto([2, 'Update on pull request #84: I merged it']));
+    const imported = importTranscriptFile(f.file, options);
+    expect(imported.entries.map((e) => e.kind)).toEqual(['event', 'event', 'user']);
+    expect(imported.title).toBe('Update on pull request #84: I merged it');
+  } finally {
+    f.dispose();
+  }
+});

@@ -1,6 +1,6 @@
 # @inixiative/archive Technical Reference
 
-CLI, HTTP API, storage, routing, and package export reference for `@inixiative/archive` (`v0.38.2`).
+CLI, HTTP API, storage, routing, and package export reference for `@inixiative/archive` (`v0.38.13`).
 
 For installation and quick start, see [README.md](../README.md).
 
@@ -150,6 +150,7 @@ Claude Code records the `CLAUDE.md` files it gives a session in that session's l
 - For Antigravity CLI sessions, add a separate collector with `--directory ~/.gemini/antigravity-cli/conversations` and the same project roots.
 - A message typed in the terminal while Claude Code works is a user entry when its own record names a person (`origin.kind` is `human`).
 - In the default Claude Code history, the collector checks T3 Code's delivered local prompt attachments against the adjacent T3 installation's read-only message records. A queued interruption needs a unique human web message in the same Claude session. Queue operations, duplicate prompts and child sessions supply no interruptions. The ordinary file importer alone does no lookup. The collector uses the original transcript digest for deletion matching.
+- Messages T3 Code sends in the user's role are events: a message whose T3 header says the user did not send it (`[T3 Code: the agent in T3 thread … sent this message, not the user.]`, or a scheduled task's prompt), a delegated task's result (`Delegated task … in child thread … [completed]:`, any status) and a watched pull request's update. The wording at the start of the message decides, so this needs no T3 installation. In Claude Code it applies only to turns T3 Code sent. In the default Claude Code history, T3's own records also settle its other notices, and a unique human web message with the same text stays a user turn.
 - Completed delegated reviews with a matching T3 server relay in Claude Code or Antigravity are events. Their source reference ends in `:t3-review`. Scope and report travel through normal part routing and redaction. They supply no human turn.
 - For T3 Code, use a distinct collector name per project with `--source antigravity --directory ~/.t3/userdata/providers/antigravity`. The collector descends into each instance’s `antigravity-acp/conversations` directory. Reuse the project roots and worktree settings you want to capture. Each history has its own project matching and optional catch-all.
 - When the configured history is exactly `~/.t3/userdata/providers/antigravity`, the collector opens the adjacent T3 state database (`~/.t3/userdata/statev2.sqlite`) read-only. For top-level sessions, it matches plain prompts and current requests inside T3 envelopes to web messages marked human in the same native session. Only a unique exact match on both sides becomes a user turn. Missing metadata, duplicate wording and agent messages stay events. Runtime instructions are excluded from extracted requests. The collector passes the original transcript digest to local ingest so that attribution changes alone cannot restore a deleted session. This digest stays out of published snapshots. Unverified JSON input gets a text label to distinguish it from recorded feedback, with an ellipsis if the label would exceed the entry limit. A new scan of the history after a restart can recover attribution when T3 was unavailable.
@@ -369,7 +370,7 @@ Actions marked `(config)` require `ArchiveServerConfig` (`destinationsFile` and 
 | `@inixiative/archive/client` | `archiveRequest`, `kingdomArchiveOperation`, `publishArchive`, `deleteRemote`, `routingPreview`, `syncArchives`, `searchRemotes` |
 | `@inixiative/archive/collector` | `collectSessions`, `collectSessionsForPeers`, `collectSessionsForGroups`, `routeSession`, `collectionRoots`, `historyFiles`, `transcriptFiles`, `sessionMetadata`, `folderGlob`, `excludeGlob`, `folderMatches`, `folderAllowed`, `defaultExclusions` |
 | `@inixiative/archive/agents` | `agentsConfigSchema`, `collectorAgentSchema`, `defaultHome`, `defaultHistoryDirectory`, `readAgents`, `writeAgents`, `upsertCollector`, `collectionGroups`, `machineProjects`, `machineProjectMap`, `agentUnits`, `renderPlist`, `renderSystemdUnit`, `planAgents`, `installAgents`, `uninstallAgents`, `agentStatus` |
-| `@inixiative/archive/import` | `TRANSCRIPT_SOURCES`, `isTranscriptSource`, `importTranscript`, `importTranscriptLines`, `EmptyTranscript`, `typedPrompt`, `claudeSessionId`, `quotedOrigins` |
+| `@inixiative/archive/import` | `TRANSCRIPT_SOURCES`, `isTranscriptSource`, `importTranscript`, `importTranscriptLines`, `EmptyTranscript`, `typedPrompt`, `t3Relay`, `claudeSessionId`, `quotedOrigins` |
 | `@inixiative/archive/import-file` | `importTranscriptFile`, `transcriptAgentId`, `museAncestors` |
 | `@inixiative/archive/preview` | `previewImports` |
 | `@inixiative/archive/chatgpt` | `importChatGPTThread` |
