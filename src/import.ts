@@ -414,8 +414,8 @@ export function importTranscriptLines(
           : scripted && row.type === 'response_item' && row.payload?.role === 'user';
     // Claude Code and Codex name their host, so a relay pasted outside T3 Code is still the person's.
     const fromT3 = options.source === 'claude-code' ? row.entrypoint === 't3-code' : t3Codex;
-    const relay = (content: string) =>
-      options.source === 'muse' || fromT3 ? t3Relay(content) : undefined;
+    const namedHost = options.source === 'claude-code' || options.source === 'codex';
+    const relay = (content: string) => (!namedHost || fromT3 ? t3Relay(content) : undefined);
     // User text is a user entry only when the person typed it; markers and injected blocks are events.
     const textKind = (role: 'user' | 'assistant', content: unknown) =>
       role === 'user' &&

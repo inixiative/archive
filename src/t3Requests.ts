@@ -163,6 +163,11 @@ function attributeQueued(
   return native;
 }
 
+const QUEUED_HOSTS = {
+  'claude-code': ['claudeAgent', '.claude/projects'],
+  codex: ['codex', '.codex/sessions'],
+} as const;
+
 /** T3 gives agents and people the same envelope. Only the local run can identify its author. */
 export function attributeT3Requests(
   snapshot: ArchiveSnapshot,
@@ -172,14 +177,16 @@ export function attributeT3Requests(
 ) {
   if (snapshot.lineage) return;
   const history = resolve(directory);
-  if (snapshot.source === 'claude-code') {
-    const beside = history === join(home, '.claude/projects');
-    const known = beside ? queued : queued.filter((q) => q.human);
-    return attributeQueued(snapshot, home, 'claudeAgent', known);
-  }
-  if (snapshot.source === 'codex') {
-    if (history !== join(home, '.codex/sessions')) return;
-    return attributeQueued(snapshot, home, 'codex', queued);
+  const host = QUEUED_HOSTS[snapshot.source as keyof typeof QUEUED_HOSTS];
+  if (host) {
+    const [provider, dir] = host;
+    const beside = history === join(home, dir);
+    return attributeQueued(
+      snapshot,
+      home,
+      provider,
+      beside ? queued : queued.filter((q) => q.human),
+    );
   }
   if (snapshot.source !== 'antigravity') return;
   if (history !== join(home, '.t3/userdata/providers/antigravity')) return;
