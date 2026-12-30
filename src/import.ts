@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import {
   type ArchiveEntry,
   type ArchiveLineage,
@@ -175,6 +176,37 @@ export function typedPrompt(text: string) {
     return undefined;
   return prompt;
 }
+
+/** Codex writes a command's working directory as a `file://` URL. */
+const codexDirectory = (cwd: unknown) => {
+  if (typeof cwd !== 'string') return undefined;
+  if (!cwd.startsWith('file:')) return cwd;
+  try {
+    return fileURLToPath(cwd);
+  } catch {
+    return undefined;
+  }
+};
+
+/** The files a Codex file change touched, as the headers of the patch that made it. */
+const codexPatch = (changes: unknown) => {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return '';
+  return [
+    '*** Begin Patch',
+    ...Object.entries(changes as Record<string, unknown>).flatMap(([path, value]) => {
+      if (!path || path.includes('\n') || !value || typeof value !== 'object') return [];
+      const { type, move_path: moved } = value as { type?: unknown; move_path?: unknown };
+      const label = type === 'add' ? 'Add' : type === 'delete' ? 'Delete' : 'Update';
+      return [
+        `*** ${label} File: ${path}`,
+        ...(typeof moved === 'string' && moved && !moved.includes('\n')
+          ? [`*** Move to: ${moved}`]
+          : []),
+      ];
+    }),
+    '*** End Patch',
+  ].join('\n');
+};
 
 export function transcriptSize(previous: number, entries: number, content: string) {
   const size = previous + Buffer.byteLength(content);
@@ -448,6 +480,19 @@ export function importTranscriptLines(
       if (row.type === 'event_msg' && row.payload?.type === 'turn_aborted') {
         if (row.payload.reason === 'interrupted')
           add('event', '[Request interrupted by user]', 'aborted');
+      } else if (row.type === 'event_msg' && row.payload?.type === 'item_completed') {
+        // What an `exec` cell ran, which its code often does not spell out. Output and diffs stay out.
+        const item = row.payload.item ?? {};
+        const call =
+          item.type === 'CommandExecution'
+            ? {
+                name: 'exec_command',
+                arguments: { command: item.command, workdir: codexDirectory(item.cwd) },
+              }
+            : item.type === 'FileChange'
+              ? { name: 'apply_patch', arguments: codexPatch(item.changes ?? {}) }
+              : undefined;
+        if (call) add('tool-call', JSON.stringify(call), 'codex-item', text(item.id));
       } else if (row.type === 'response_item') {
         const p = row.payload ?? {};
         if (p.type === 'message' && ['user', 'assistant'].includes(p.role)) {

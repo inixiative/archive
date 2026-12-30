@@ -377,20 +377,29 @@ export function shellAccess(script: string, cwd?: string): ShellAccess {
     const operands = args.filter((arg) => !arg.startsWith('-'));
     if (verb === 'cd') {
       // A later relative path resolves against the directory `cd` moved to.
-      const path = args[0] ? absoluteWord(args[0], at) : undefined;
-      if (path) at = path;
+      const target = operands[0];
+      const path = target && !target.startsWith('$') ? absoluteWord(target, at) : undefined;
+      if (path) {
+        at = path;
+        access.paths.push(path);
+      }
     } else if (verb === 'git') {
       let dir = at;
       let i = 0;
       for (; i < args.length && args[i]!.startsWith('-'); i++) {
         const option = args[i]!;
-        if (option === '-C') dir = absoluteWord(args[++i] ?? '', dir) ?? dir;
-        else if (option === '--work-tree' || option === '--git-dir')
-          dir = absoluteWord(args[++i] ?? '', dir) ?? dir;
-        else if (option.startsWith('--work-tree=') || option.startsWith('--git-dir='))
-          dir = absoluteWord(option.slice(option.indexOf('=') + 1), dir) ?? dir;
-        else if (option === '-c') i++;
+        if (option === '-C') {
+          const next = args[++i];
+          if (next && !next.startsWith('$')) dir = absoluteWord(next, dir) ?? dir;
+        } else if (option === '--work-tree' || option === '--git-dir') {
+          const next = args[++i];
+          if (next && !next.startsWith('$')) dir = absoluteWord(next, dir) ?? dir;
+        } else if (option.startsWith('--work-tree=') || option.startsWith('--git-dir=')) {
+          const next = option.slice(option.indexOf('=') + 1);
+          if (next && !next.startsWith('$')) dir = absoluteWord(next, dir) ?? dir;
+        } else if (option === '-c') i++;
       }
+      if (dir && dir !== at) access.paths.push(dir);
       const sub = args[i];
       const rest = args.slice(i + 1);
       if (!sub || !GIT_WRITES.has(sub)) continue;
@@ -505,6 +514,7 @@ const SHELL_TOOLS = new Set([
   // Antigravity's, as its importer writes it.
   'run_command',
 ]);
+const SHELL = /(?:^|\/)(?:ba|da|z)?sh$/;
 const PATCH_HEADER = /^\*\*\* (?:Update|Add|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm;
 /** A JavaScript string literal's value; undefined when it is not one. */
 const jsString = (quote: string, body: string) => {
@@ -567,12 +577,15 @@ export function toolCallAccess(text: string, cwd?: string): ShellAccess {
   }
   if (SHELL_TOOLS.has(name)) {
     const command = input.cmd ?? input.command;
-    const script = Array.isArray(command)
-      ? command
-          .filter((w): w is string => typeof w === 'string')
-          .map((w) => JSON.stringify(w))
-          .join(' ')
-      : string(command);
+    const words = Array.isArray(command)
+      ? command.filter((w): w is string => typeof w === 'string')
+      : [];
+    // `zsh -lc SCRIPT` runs its script; any other argument list is one command.
+    const script = !words.length
+      ? string(command)
+      : SHELL.test(words[0]!) && /^-\w*c$/.test(words[1] ?? '')
+        ? words[2]
+        : words.map((w) => JSON.stringify(w)).join(' ');
     if (script) add(shellAccess(script, here));
   }
   const patched = (patch: string, at?: string) => {

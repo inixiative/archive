@@ -141,6 +141,7 @@ Claude Code records the `CLAUDE.md` files it gives a session in that session's l
 - Default history directory: `~/.codex/sessions`.
 - Rollout files moved by Codex into `archived_sessions` are collected alongside active rollouts.
 - Per-turn `model` and `effort` come from turn context records; `provider` comes from `model_provider`; subscription evidence comes from `rate_limits.plan_type` or `auth.json`.
+- Commands and file changes Codex ran inside an `exec` cell (`item_completed` records) are read as `exec_command` and `apply_patch` tool calls: the command, its working directory, and the paths changed. Command output and diffs are not included.
 - Subagent and forked rollouts record their own `session_meta` first and carry `lineage` pointing at the parent thread.
 
 ### Antigravity (`--source antigravity`)
