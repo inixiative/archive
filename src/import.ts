@@ -1,8 +1,10 @@
+import { fileURLToPath } from 'node:url';
 import {
   type ArchiveEntry,
   type ArchiveLineage,
   type ArchiveSnapshot,
   archiveSnapshotSchema,
+  CODEX_ITEM_SUFFIX,
 } from './index';
 import { addInstructions, type InstructionFile } from './instructions';
 import { personToolResults } from './tool-activity';
@@ -175,6 +177,21 @@ export function typedPrompt(text: string) {
     return undefined;
   return prompt;
 }
+
+/** Codex writes a command's working directory as a `file://` URL. */
+const codexDirectory = (cwd: unknown) =>
+  typeof cwd === 'string' && cwd.startsWith('file:') ? fileURLToPath(cwd) : cwd;
+
+/** The files a Codex file change touched, as the headers of the patch that made it. */
+const codexPatch = (changes: Record<string, { type?: string; move_path?: string | null }>) =>
+  [
+    '*** Begin Patch',
+    ...Object.entries(changes).flatMap(([path, { type, move_path: moved }]) => [
+      `*** ${type === 'add' ? 'Add' : type === 'delete' ? 'Delete' : 'Update'} File: ${path}`,
+      ...(moved ? [`*** Move to: ${moved}`] : []),
+    ]),
+    '*** End Patch',
+  ].join('\n');
 
 export function transcriptSize(previous: number, entries: number, content: string) {
   const size = previous + Buffer.byteLength(content);
@@ -448,6 +465,19 @@ export function importTranscriptLines(
       if (row.type === 'event_msg' && row.payload?.type === 'turn_aborted') {
         if (row.payload.reason === 'interrupted')
           add('event', '[Request interrupted by user]', 'aborted');
+      } else if (row.type === 'event_msg' && row.payload?.type === 'item_completed') {
+        // What an `exec` cell ran, which its code often does not spell out. Output and diffs stay out.
+        const item = row.payload.item ?? {};
+        const call =
+          item.type === 'CommandExecution'
+            ? {
+                name: 'exec_command',
+                arguments: { command: item.command, workdir: codexDirectory(item.cwd) },
+              }
+            : item.type === 'FileChange'
+              ? { name: 'apply_patch', arguments: codexPatch(item.changes ?? {}) }
+              : undefined;
+        if (call) add('tool-call', JSON.stringify(call), CODEX_ITEM_SUFFIX, text(item.id));
       } else if (row.type === 'response_item') {
         const p = row.payload ?? {};
         if (p.type === 'message' && ['user', 'assistant'].includes(p.role)) {

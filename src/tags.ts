@@ -163,6 +163,8 @@ export const PROJECT_TAG_PREFIX = 'project:';
 
 /** A whole shell word that is a path: absolute, `~/…`, `./…`, `../…`, or relative with a folder. */
 const PATH_WORD = /^(?:~(?=\/|$)|\/|\.{1,2}\/|[\w@.+-]+\/)[\w@.+~/-]*$/;
+/** A directory name with no slash. */
+const BARE_NAME = /^[\w@.+][\w@.+-]*$/;
 
 /**
  * One shell command: its words, and the targets of its redirections apart from them (`>`, `>>`,
@@ -361,7 +363,13 @@ export function shellAccess(script: string, cwd?: string): ShellAccess {
         continue;
       const value =
         raw.startsWith('-') && raw.includes('=') ? raw.slice(raw.indexOf('=') + 1) : raw;
-      const path = PATH_WORD.test(value) ? absoluteWord(value, at) : undefined;
+      // `cd repo` and `git -C repo` name a directory without a slash.
+      const directory =
+        (words[0] === 'cd' && i === 1) || (words[0] === 'git' && words[1] === '-C' && i === 2);
+      const path =
+        PATH_WORD.test(value) || (directory && BARE_NAME.test(value))
+          ? absoluteWord(value, at)
+          : undefined;
       if (path) access.paths.push(path);
     }
     for (const word of [...reads, ...writes]) {
@@ -505,6 +513,7 @@ const SHELL_TOOLS = new Set([
   // Antigravity's, as its importer writes it.
   'run_command',
 ]);
+const SHELL = /(?:^|\/)(?:ba|da|z)?sh$/;
 const PATCH_HEADER = /^\*\*\* (?:Update|Add|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm;
 /** A JavaScript string literal's value; undefined when it is not one. */
 const jsString = (quote: string, body: string) => {
@@ -567,12 +576,15 @@ export function toolCallAccess(text: string, cwd?: string): ShellAccess {
   }
   if (SHELL_TOOLS.has(name)) {
     const command = input.cmd ?? input.command;
-    const script = Array.isArray(command)
-      ? command
-          .filter((w): w is string => typeof w === 'string')
-          .map((w) => JSON.stringify(w))
-          .join(' ')
-      : string(command);
+    const words = Array.isArray(command)
+      ? command.filter((w): w is string => typeof w === 'string')
+      : [];
+    // `zsh -lc SCRIPT` runs its script; any other argument list is one command.
+    const script = !words.length
+      ? string(command)
+      : SHELL.test(words[0]!) && /^-\w*c$/.test(words[1] ?? '')
+        ? words[2]
+        : words.map((w) => JSON.stringify(w)).join(' ');
     if (script) add(shellAccess(script, here));
   }
   const patched = (patch: string, at?: string) => {
