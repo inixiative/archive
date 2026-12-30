@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
-import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +53,15 @@ import type { InstructionFile } from './instructions';
 import { pairingRequest, pairWithKingdom, verifyKingdomDestination } from './kingdom';
 import { previewImports } from './preview';
 import { ArchiveClient, DEFAULT_URL } from './remote';
+import {
+  formatPairingReview,
+  initLocalArchiveHome,
+  openBrowserUrl,
+  readArchiveToken,
+  runLocalArchiveCompose,
+  SetupError,
+  setupArchive,
+} from './setup';
 import { runUpdate, waitWatchInterval } from './update';
 
 /** Applies pending schema migrations to the archive database. */
@@ -130,6 +138,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
       'dry-run': { type: 'boolean', default: false },
       backfill: { type: 'boolean', default: false },
       'no-sensitivity': { type: 'boolean', default: false },
+      'no-open': { type: 'boolean', default: false },
+      'no-agents': { type: 'boolean', default: false },
       all: { type: 'boolean', default: false },
       roster: { type: 'string', multiple: true },
       'all-organizations': { type: 'boolean', default: false },
@@ -179,7 +189,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
   const command = positionals[0];
   if (v.help || !command) {
     process.stdout.write(
-      'Archive: init | up | down | pull | update | serve | connect (setup) | preview | import | collect | repair | list | export | instructions | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
+      'Archive: init | up | down | pull | update | serve | setup | pair | connect | preview | import | collect | repair | list | export | instructions | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
         'up | down | pull   (the local Archive: bundled compose.yaml with Postgres, data in --home)\n' +
         'update [--dry-run] [--watch]   (update a global Bun Archive install and its local Docker server to the latest npm release; --watch wakes hourly)\n' +
         "serve [--port 4700 --hostname 127.0.0.1] [--sync] [--keep-instructions]   (DATABASE_URL; token from ARCHIVE_SERVER_TOKEN or --token-file; --keep-instructions is for this machine's own Archive, never a hosted one)\n" +
@@ -193,7 +203,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
         'export --id ID | tag --id ID [--tag TAG ...] [--untag TAG ...]\n' +
         'tags list | tags define --tag TAG [--description TEXT] | tags remove --tag TAG   (the category tags the archive offers)\n' +
         'suggest [--limit N] [--batch 8] [--concurrency 2] [--model claude-haiku-5-5] [--refresh]   (tag suggestions on the Claude subscription; test and Oracle runs are exempt)\n' +
-        "pair --kingdom KINGDOM_API_URL [--name NAME] [--organization SLUG|ID] [--library ID|NAME ...] [--yes]   (register this Archive with Kingdom, asking for sessions.write and sessions.delete on those libraries, by default the ones its Kingdom destinations name, else the owner's; claim the review code there, then confirm the owner)\n" +
+        "pair --kingdom KINGDOM_API_URL [--name NAME] [--organization SLUG|ID] [--library ID|NAME ...] [--no-open] [--yes]   (register this Archive with Kingdom, asking for sessions.write and sessions.delete on those libraries, by default the ones its Kingdom destinations name, else the owner's; claim the review code there, then confirm the owner)\n" +
+        'setup --kingdom KINGDOM_API_URL [--organization SLUG|ID] [--organization-id ID] [--library ID|NAME ...] [--project-id ID] [--project-root DIR] [--kingdom-project-id UUID] [--source S] [--name NAME] [--no-open] [--no-agents] [--yes]   (start the local Archive, pair with Kingdom, connect a hosted library, configure collectors and router, and optionally enable scoped publishing after explicit consent)\n' +
         'connect --url HTTPS_URL --organization-id ID (--token-env ENV | --token-file PATH)   (a remote Archive an organization publishes to, for serve --sync)\n' +
         'connect --kind kingdom --url KINGDOM_API_URL --credential-file PATH --integration-id UUID --resource-id UUID --organization-id ID   (a hosted Archive through Kingdom)\n' +
         'organizations list | organizations set --id ID [--project ID ...] [--roster NAME ...] | organizations remove --id ID   (the projects each organization owns, and coworker names for the planner; what publishes is the parts of each session, to the organizations its validated plan gives them)\n' +
@@ -225,45 +236,14 @@ export async function runCli(args = Bun.argv.slice(2)) {
       throw new Error(`--${name} must be a whole number from 1 to ${max}`);
     return parsed;
   };
-  const readToken = () =>
-    existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() : undefined;
-  const init = () => {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    if (!existsSync(tokenFile))
-      writeFileSync(tokenFile, `${randomBytes(32).toString('hex')}\n`, { mode: 0o600, flag: 'wx' });
-    chmodSync(tokenFile, 0o600);
-  };
+  const readToken = () => readArchiveToken(tokenFile);
   if (command === 'init') {
-    init();
-    output({ initialized: true, home, tokenFile });
+    output(initLocalArchiveHome(home, tokenFile));
     return;
   }
   if (command === 'up' || command === 'down' || command === 'pull') {
     // The machine's one local Archive: the bundled compose file, with its data in the home.
-    if (command === 'up') init();
-    const compose = fileURLToPath(new URL('../compose.yaml', import.meta.url));
-    const archiveVersion = process.env.ARCHIVE_VERSION ?? readPackageVersion();
-    const composeCommand = {
-      up: { args: ['up', '--detach', '--wait'], result: { running: DEFAULT_URL, home } },
-      pull: { args: ['pull', 'archive'], result: { pulled: archiveVersion, home } },
-      down: { args: ['down'], result: { stopped: true } },
-    }[command];
-    const run = Bun.spawnSync(
-      ['docker', 'compose', '--project-name', 'archive', '--file', compose, ...composeCommand.args],
-      {
-        env: {
-          ...process.env,
-          ARCHIVE_DATA_DIR: home,
-          ARCHIVE_VERSION: archiveVersion,
-          // Compose requires the variable even to stop or pull; neither needs the real token.
-          ARCHIVE_SERVER_TOKEN: readToken() ?? 'x'.repeat(32),
-        },
-        stdout: 'inherit',
-        stderr: 'inherit',
-      },
-    );
-    if (!run.success) throw new Error(`docker compose ${command} failed`);
-    output(composeCommand.result);
+    output(runLocalArchiveCompose(command, { home, tokenFile }));
     return;
   }
   if (command === 'update') {
@@ -356,7 +336,10 @@ export async function runCli(args = Bun.argv.slice(2)) {
           libraries: v.library,
           destinations: readRouting(config).destinations,
         }),
-        onReview: (review) => console.error(JSON.stringify(review)),
+        onReview: (review) => {
+          console.error(formatPairingReview(review));
+          if (!v['no-open']) openBrowserUrl(review.review);
+        },
         onError: (error) =>
           console.error(`Still waiting: ${error instanceof Error ? error.message : String(error)}`),
         confirmOwner: async ({ ownerName }) => {
@@ -370,7 +353,46 @@ export async function runCli(args = Bun.argv.slice(2)) {
     );
     return;
   }
-  if (command === 'connect' || command === 'setup') {
+  if (command === 'setup') {
+    if (!v.kingdom) throw new SetupError('setup requires --kingdom KINGDOM_API_URL');
+    if (v['project-root'] && v['project-root'].length > 1)
+      throw new SetupError('setup accepts at most one --project-root');
+    const sources = v.source
+      ? v.source
+          .split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+          .map((entry) => {
+            if (!isTranscriptSource(entry))
+              throw new SetupError(
+                `Invalid --source "${entry}"; expected codex, claude-code, muse, or antigravity`,
+              );
+            return entry;
+          })
+      : undefined;
+    output(
+      await setupArchive({
+        kingdom: v.kingdom,
+        home,
+        config,
+        tokenFile,
+        ...(v.url ? { url: v.url } : {}),
+        ...(v.name ? { name: v.name } : {}),
+        ...(v.organization ? { organization: v.organization } : {}),
+        ...(v['organization-id'] ? { organizationId: v['organization-id'] } : {}),
+        ...(v.library?.length ? { libraries: v.library } : {}),
+        ...(v['project-id'] ? { projectId: v['project-id'] } : {}),
+        ...(v['project-root']?.[0] ? { projectRoot: v['project-root'][0] } : {}),
+        ...(v['kingdom-project-id'] ? { kingdomProjectId: v['kingdom-project-id'] } : {}),
+        ...(sources?.length ? { sources } : {}),
+        openBrowser: !v['no-open'],
+        yes: Boolean(v.yes),
+        installAgents: !v['no-agents'],
+      }),
+    );
+    return;
+  }
+  if (command === 'connect') {
     const destination = archiveDestinationSchema.parse(
       v.kind === 'kingdom'
         ? {
@@ -960,7 +982,9 @@ if (import.meta.main)
     console.error(
       process.env.ARCHIVE_DEBUG
         ? error
-        : 'Archive command failed. Check arguments, server and destination access, and local paths. Use --help for usage. Set ARCHIVE_DEBUG=1 for details.',
+        : error instanceof SetupError
+          ? error.message
+          : 'Archive command failed. Check arguments, server and destination access, and local paths. Use --help for usage. Set ARCHIVE_DEBUG=1 for details.',
     );
     process.exitCode = 1;
   });
