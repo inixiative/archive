@@ -87,10 +87,15 @@ function markReview(entry: ArchiveEntry, text: string) {
   entry.text = text;
 }
 
-function attributeClaude(snapshot: ArchiveSnapshot, home: string, queued: QueuedPrompt[]) {
+function attributeQueued(
+  snapshot: ArchiveSnapshot,
+  home: string,
+  provider: 'claudeAgent' | 'codex',
+  queued: QueuedPrompt[],
+) {
   if (!queued.length) return;
   const native = transcriptDigest(snapshot);
-  const matches = matchesFor(home, snapshot.sessionId, 'claudeAgent');
+  const matches = matchesFor(home, snapshot.sessionId, provider);
   const existing = new Set(
     snapshot.entries.filter((e) => e.kind === 'user' || e.kind === 'event').map((e) => e.text),
   );
@@ -169,7 +174,12 @@ export function attributeT3Requests(
   const history = resolve(directory);
   if (snapshot.source === 'claude-code') {
     const beside = history === join(home, '.claude/projects');
-    return attributeClaude(snapshot, home, beside ? queued : queued.filter((q) => q.human));
+    const known = beside ? queued : queued.filter((q) => q.human);
+    return attributeQueued(snapshot, home, 'claudeAgent', known);
+  }
+  if (snapshot.source === 'codex') {
+    if (history !== join(home, '.codex/sessions')) return;
+    return attributeQueued(snapshot, home, 'codex', queued);
   }
   if (snapshot.source !== 'antigravity') return;
   if (history !== join(home, '.t3/userdata/providers/antigravity')) return;
