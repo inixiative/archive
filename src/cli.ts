@@ -139,6 +139,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
       'no-sensitivity': { type: 'boolean', default: false },
       'no-open': { type: 'boolean', default: false },
       'no-agents': { type: 'boolean', default: false },
+      'setup-code': { type: 'string' },
       all: { type: 'boolean', default: false },
       roster: { type: 'string', multiple: true },
       'all-organizations': { type: 'boolean', default: false },
@@ -203,7 +204,7 @@ export async function runCli(args = Bun.argv.slice(2)) {
         'tags list | tags define --tag TAG [--description TEXT] | tags remove --tag TAG   (the category tags the archive offers)\n' +
         'suggest [--limit N] [--batch 8] [--concurrency 2] [--model claude-haiku-5-5] [--refresh]   (tag suggestions on the Claude subscription; test and Oracle runs are exempt)\n' +
         "pair --kingdom KINGDOM_API_URL [--name NAME] [--organization SLUG|ID] [--library ID|NAME ...] [--no-open] [--yes]   (register this Archive with Kingdom, asking for sessions.write and sessions.delete on those libraries, by default the ones its Kingdom destinations name, else the owner's; claim the review code there, then confirm the owner)\n" +
-        'setup --kingdom KINGDOM_API_URL [--organization SLUG|ID] [--organization-id ID] [--library ID|NAME ...] [--project-id ID] [--project-root DIR] [--kingdom-project-id UUID] [--source S] [--name NAME] [--no-open] [--no-agents] [--yes]   (start the local Archive, pair with Kingdom, connect a hosted library, configure collectors and router, and optionally enable scoped publishing after explicit consent)\n' +
+        'setup --kingdom KINGDOM_API_URL [--organization SLUG|ID] [--organization-id ID] [--library ID|NAME ...] [--project-id ID] [--project-root DIR] [--kingdom-project-id UUID] [--source S] [--name NAME] [--setup-code CODE] [--no-open] [--no-agents] [--yes]   (start the local Archive, pair with Kingdom, connect a hosted library, configure collectors and router, and optionally enable scoped publishing after explicit consent)\n' +
         'connect --url HTTPS_URL --organization-id ID (--token-env ENV | --token-file PATH)   (a remote Archive an organization publishes to, for serve --sync)\n' +
         'connect --kind kingdom --url KINGDOM_API_URL --credential-file PATH --integration-id UUID --resource-id UUID --organization-id ID   (a hosted Archive through Kingdom)\n' +
         'organizations list | organizations set --id ID [--project ID ...] [--roster NAME ...] | organizations remove --id ID   (the projects each organization owns, and coworker names for the planner; what publishes is the parts of each session, to the organizations its validated plan gives them)\n' +
@@ -380,7 +381,8 @@ export async function runCli(args = Bun.argv.slice(2)) {
         ...(v['project-root']?.[0] ? { projectRoot: v['project-root'][0] } : {}),
         ...(v['kingdom-project-id'] ? { kingdomProjectId: v['kingdom-project-id'] } : {}),
         ...(sources ? { sources } : {}),
-        openBrowser: !v['no-open'],
+        ...(v['setup-code'] ? { setupCode: v['setup-code'] } : {}),
+        ...(v['no-open'] ? { openBrowser: false } : {}),
         yes: Boolean(v.yes),
         installAgents: !v['no-agents'],
       }),

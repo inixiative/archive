@@ -25,7 +25,13 @@ interface FakeKingdomOptions {
 
 function fakeKingdom(options: FakeKingdomOptions = {}) {
   const nonces = new Set<string>();
-  const state = { polls: 0, collected: 0, actions: [] as string[], requests: [] as unknown[] };
+  const state = {
+    polls: 0,
+    collected: 0,
+    actions: [] as string[],
+    requests: [] as unknown[],
+    setupBinds: [] as { setupCode: string; reviewCode: string }[],
+  };
   let inquiryId = Bun.randomUUIDv7();
   const signetId = Bun.randomUUIDv7();
   const integrationId = Bun.randomUUIDv7();
@@ -66,6 +72,11 @@ function fakeKingdom(options: FakeKingdomOptions = {}) {
       if (!nonces.delete(proof.nonce)) return Response.json({}, { status: 401 });
       state.actions.push(action);
       if (action === 'registerInstallation') return data({ installationId: Bun.randomUUIDv7() });
+      if (action === 'bindSetupSession') {
+        const body = (await request.json()) as { setupCode: string; reviewCode: string };
+        state.setupBinds.push(body);
+        return data({ bound: true });
+      }
       if (action === 'requestRegistration') {
         state.requests.push(requestRegistrationSchema.parse(await request.json()).terms);
         state.polls = 0;
@@ -990,4 +1001,67 @@ test('CLI setup command validates required flags, sources, and URLs with SetupEr
   }).catch((error) => error);
   expect(invalidUrl).toBeInstanceOf(SetupError);
   expect(invalidUrl.message).toContain('Invalid Kingdom URL');
+});
+
+test('setupCode binds the reviewCode via DPoP without opening a browser tab, and re-running with --library reuses the held Signet', async () => {
+  const kingdom = fakeKingdom();
+  const { root, home, projectRoot, historyRoot } = makeTempWorkspace();
+  const openedUrls: string[] = [];
+  const commonDeps = {
+    checkDocker: () => true,
+    checkClaude: () => true,
+    sourceId: async () => Bun.randomUUIDv7(),
+    onReview: () => {},
+    openUrl: (url: string) => {
+      openedUrls.push(url);
+      return true;
+    },
+    historyDirectory: (source: string) => join(historyRoot, 'missing', source),
+    socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
+  };
+  try {
+    const first = await setupArchive(
+      {
+        kingdom: kingdom.url,
+        home,
+        projectId: 'my-app',
+        projectRoot,
+        kingdomProjectId: Bun.randomUUIDv7(),
+        libraries: [kingdom.defaultLibrary.resourceId],
+        setupCode: 'ABCD-2345',
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    expect(first.published).toBe(true);
+    expect(openedUrls).toEqual([]);
+    expect(kingdom.state.setupBinds).toEqual([
+      { setupCode: 'ABCD-2345', reviewCode: 'ABCDEF123456' },
+    ]);
+    expect(kingdom.state.requests).toHaveLength(1);
+
+    // Second run for the same library reuses the existing held Signet without re-pairing.
+    const second = await setupArchive(
+      {
+        kingdom: kingdom.url,
+        home,
+        projectId: 'my-other-app',
+        projectRoot,
+        kingdomProjectId: Bun.randomUUIDv7(),
+        libraries: [kingdom.defaultLibrary.resourceId],
+        setupCode: 'EFGH-6789',
+        installAgents: false,
+        yes: true,
+      },
+      commonDeps,
+    );
+    expect(second.published).toBe(true);
+    expect(second.credentialFile).toBe(first.credentialFile);
+    expect(kingdom.state.requests).toHaveLength(1);
+    expect(kingdom.state.setupBinds).toHaveLength(1);
+  } finally {
+    kingdom.server.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
 });

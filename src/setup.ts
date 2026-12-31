@@ -30,7 +30,7 @@ import {
   setPublish,
 } from './config';
 import { isTranscriptSource, type TranscriptSource } from './import';
-import { pairingRequest, pairWithKingdom } from './kingdom';
+import { existingPairedCredential, pairingRequest, pairWithKingdom } from './kingdom';
 import { ArchiveClient, type ArchiveLibrary, DEFAULT_URL } from './remote';
 
 const DEFAULT_DETECT_SOURCES: readonly TranscriptSource[] = ['claude-code', 'codex'];
@@ -78,7 +78,9 @@ export interface SetupArchiveInput {
   kingdomProjectId?: string;
   /** Transcript sources to configure collectors for (defaults to detected claude-code/codex). */
   sources?: TranscriptSource[];
-  /** Open the Kingdom review URL in the default browser (defaults to true). */
+  /** Kingdom Setup page session code to bind pairing directly in-page (disables auto browser open). */
+  setupCode?: string;
+  /** Open the Kingdom review URL in the default browser (defaults to true, or false when setupCode is set). */
   openBrowser?: boolean;
   /** Skip interactive owner confirmation and capture consent prompts. */
   yes?: boolean;
@@ -624,27 +626,34 @@ export async function setupArchive(
           (destination) => destination.organizationId === targetOrganizationId,
         )
       : [];
-  const paired = await pairWithKingdom({
-    kingdom: input.kingdom,
-    name: input.name ?? `${hostname()} Archive`,
-    sourceId,
-    directory: kingdomDirectory(home),
-    request: pairingRequest({
+  const archiveKingdomDir = kingdomDirectory(home);
+  const existingPaired = input.libraries?.length
+    ? await existingPairedCredential(archiveKingdomDir, input.kingdom, input.libraries)
+    : null;
+  const paired =
+    existingPaired ??
+    (await pairWithKingdom({
       kingdom: input.kingdom,
-      organization: input.organization,
-      libraries: input.libraries,
-      destinations: scopedDestinations,
-    }),
-    ...pairingCallbacks({
-      openBrowser: input.openBrowser,
-      yes: input.yes,
-      onReview: deps.onReview,
-      onError: deps.onError,
-      confirmOwner: deps.confirmOwner,
-      openUrl: deps.openUrl,
-    }),
-    socketOptions: deps.socketOptions,
-  });
+      name: input.name ?? `${hostname()} Archive`,
+      sourceId,
+      directory: archiveKingdomDir,
+      request: pairingRequest({
+        kingdom: input.kingdom,
+        organization: input.organization,
+        libraries: input.libraries,
+        destinations: scopedDestinations,
+      }),
+      ...(input.setupCode ? { setupCode: input.setupCode } : {}),
+      ...pairingCallbacks({
+        openBrowser: input.openBrowser ?? !input.setupCode,
+        yes: input.yes,
+        onReview: deps.onReview,
+        onError: deps.onError,
+        confirmOwner: deps.confirmOwner,
+        openUrl: deps.openUrl,
+      }),
+      socketOptions: deps.socketOptions,
+    }));
 
   const library = selectArchiveLibrary(paired.libraries, input.libraries);
   const localOrganizationId = deriveOrganizationId({
