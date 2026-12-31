@@ -285,6 +285,7 @@ test('partSnapshot preserves parentKind across Claude, Codex, and Antigravity su
     firstEntryId: 'e0',
     lastEntryId: 'e1',
     agentType: 'Explore',
+    toolUseId: 'toolu_1',
   });
 
   // Claude Code fork in subagents/agent-* keeps parentKind: 'fork' even though parentSessionId contains /agent-.
