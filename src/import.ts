@@ -158,6 +158,38 @@ const injectedOpening = new RegExp(`^<(?:${injectedTags})(?:>|\\s)`);
 const foundryUserMessage =
   /^# User Message[ \t]*\n([\s\S]*?)(?=\n# (?:User Message|Assistant Message|Foundry Injection)[ \t]*\n|(?![\s\S]))/m;
 
+const harnessInstructionTags = [
+  'INSTRUCTIONS',
+  'user_instructions',
+  'environment_context',
+  'permissions',
+  'system-reminder',
+  'codex_internal_context',
+].join('|');
+const harnessInstructionBlock = new RegExp(
+  `<(${harnessInstructionTags})(?:\\s[^>]*)?>[\\s\\S]*?</\\1>`,
+  'g',
+);
+const agentsMdHeader = /^\s*# AGENTS\.md instructions for [^\n]*/;
+
+/**
+ * True when an `event` entry holds nothing but harness-injected workspace instructions (such as
+ * Codex's `# AGENTS.md instructions for …` + `<INSTRUCTIONS>` wrapper or `<environment_context>`).
+ * Omitted from published org parts and never treated as user speech by the router or sensitivity
+ * pass, so workspace routing rules cannot trigger false career/investor holds or leak boilerplate.
+ */
+export function isHarnessInstructionEntry(entry: {
+  kind?: ArchiveEntry['kind'];
+  text: string;
+}): boolean {
+  if (entry.kind !== 'event') return false;
+  const trimmed = entry.text.trim();
+  if (!trimmed) return false;
+  const hasHeader = agentsMdHeader.test(trimmed);
+  const stripped = trimmed.replace(harnessInstructionBlock, '').replace(agentsMdHeader, '').trim();
+  return stripped.length === 0 && (hasHeader || trimmed !== stripped);
+}
+
 /** What the person typed in a user message, without injected content; undefined when nothing is left. */
 export function typedPrompt(text: string) {
   let prompt = text
@@ -267,6 +299,22 @@ export function importTranscriptLines(
   let metaSeen = false;
   let lineage: ArchiveLineage | undefined;
   let copiedHistory = false;
+  let codexAgentPath: string | undefined;
+  let codexMatchedSpawn: { callId: string; entryId?: string } | undefined;
+  let codexLastSpawn: { callId: string; entryId?: string } | undefined;
+  let codexLastCopiedEntryId: string | undefined;
+  const attachCodexSpawnLineage = () => {
+    if (!lineage) return;
+    if (lineage.kind === 'subagent') {
+      const found = codexMatchedSpawn ?? codexLastSpawn;
+      if (found) {
+        lineage.toolUseId ??= found.callId;
+        if (found.entryId) lineage.parentEntryId ??= found.entryId;
+      }
+    } else if (lineage.kind === 'fork' && codexLastCopiedEntryId) {
+      lineage.parentEntryId ??= codexLastCopiedEntryId;
+    }
+  };
   let provider: string | undefined =
     options.source === 'claude-code' ? 'anthropic' : options.source === 'muse' ? 'meta' : undefined;
   // Only a subscription's rate-limit windows prove the access path; an API key leaves no mark.
@@ -332,6 +380,7 @@ export function importTranscriptLines(
         scripted = true;
       const parent = text(spawn?.parent_thread_id) ?? text(meta.parent_thread_id);
       const forked = text(meta.forked_from_id);
+      codexAgentPath = text(spawn?.agent_path ?? meta.agent_path);
       if (parent || forked)
         lineage = {
           kind: source && typeof source === 'object' && 'subagent' in source ? 'subagent' : 'fork',
@@ -347,13 +396,45 @@ export function importTranscriptLines(
     }
     // A forked or subagent rollout opens with a copy of its ancestors' history, which their own
     // archives already hold. Ids are UUIDv7, so the copy ends at the first turn that started
-    // after this session did.
+    // after this session did. Before skipping the copied rows, capture the parent spawn call or
+    // fork point so the router can locate where this child branched in its parent.
     if (options.source === 'codex' && copiedHistory) {
       const turnId = row.type === 'turn_context' ? text(row.payload?.turn_id) : undefined;
       if (!turnId || !sessionId || turnId <= sessionId) {
+        if (row.type === 'response_item') {
+          const p = row.payload ?? {};
+          const itemId = text(p.id);
+          if (p.type === 'message' && ['user', 'assistant'].includes(p.role) && itemId) {
+            const blocks: any[] = Array.isArray(p.content) ? p.content : [];
+            for (const [i, block] of blocks.entries())
+              if (['input_text', 'output_text', 'text'].includes(block?.type))
+                codexLastCopiedEntryId = `${itemId}:text-${i}`;
+          } else if (['function_call', 'custom_tool_call'].includes(p.type)) {
+            const entryId = itemId ? `${itemId}:call` : undefined;
+            if (entryId) codexLastCopiedEntryId = entryId;
+            if (lineage?.kind === 'subagent' && p.name === 'spawn_agent' && text(p.call_id)) {
+              const call = { callId: p.call_id as string, ...(entryId ? { entryId } : {}) };
+              codexLastSpawn = call;
+              if (codexAgentPath) {
+                let taskName: string | undefined;
+                try {
+                  const parsed =
+                    typeof p.arguments === 'string' ? JSON.parse(p.arguments) : p.arguments;
+                  taskName = text(parsed?.task_name);
+                } catch {
+                  // Ignore malformed arguments; fall back to last spawn call.
+                }
+                const target = codexAgentPath.split('/').at(-1);
+                if (taskName && (taskName === codexAgentPath || taskName === target))
+                  codexMatchedSpawn = call;
+              }
+            }
+          }
+        }
         omissions.add('History copied from the parent session is left to the parent archive');
         continue;
       }
+      attachCodexSpawnLineage();
       copiedHistory = false;
     }
     if (
@@ -650,6 +731,7 @@ export function importTranscriptLines(
         }
     }
   }
+  if (options.source === 'codex' && copiedHistory) attachCodexSpawnLineage();
   if (!sessionId)
     throw new Error('Transcript must identify a session and contain supported records');
   // A session with no turns (a Muse login, a Codex session closed before its first prompt).

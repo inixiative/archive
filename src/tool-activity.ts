@@ -143,13 +143,33 @@ const CALL_SHAPES: {
 }[] = [
   {
     shape: 'spawn',
-    keep: (call) => {
+    keep: (call, entry, entries) => {
       if (!['Agent', 'Task', 'spawn_agent', 'subagent_spawn'].includes(call.name)) return undefined;
       const detail =
         string(call.input?.description) ??
+        string(call.input?.task_name) ??
         string(call.input?.agent_type) ??
         string(call.input?.subagent_type);
-      return { spawned: call.name, ...(detail ? { description: detail.slice(0, 500) } : {}) };
+      const output = entry.callId
+        ? record(
+            parse(
+              entries.find((other) => other.kind === 'tool-result' && other.callId === entry.callId)
+                ?.text ?? '',
+            ),
+          )
+        : undefined;
+      const sessionId =
+        string(output?.sessionId) ??
+        string(output?.agent_id) ??
+        string(output?.thread_id) ??
+        string(output?.session_id);
+      const taskName = string(output?.task_name);
+      return {
+        spawned: call.name,
+        ...(detail ? { description: detail.slice(0, 500) } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(taskName ? { taskName } : {}),
+      };
     },
   },
   {

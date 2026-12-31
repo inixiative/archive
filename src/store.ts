@@ -19,9 +19,10 @@ import {
   projectMapSchema,
   type SessionEvidence,
   sessionEvidence,
+  sessionStartProjectId,
 } from './evidence';
 import { droppableRun, exemptRun, identityRunTags, RUN_TAGS } from './exemption';
-import { quotedOrigins } from './import';
+import { isHarnessInstructionEntry, quotedOrigins } from './import';
 import {
   type ArchiveChunk,
   type ArchiveSnapshot,
@@ -35,7 +36,7 @@ import {
   UNROUTED,
 } from './index';
 import { type InstructionFile, instructionFileSchema, instructionsKey } from './instructions';
-import { partSnapshot } from './parts';
+import { PERSONAL_ONLY_REASONS, partSnapshot } from './parts';
 import { RevisionCompacted } from './revision-compacted';
 import {
   FAILED_CALL,
@@ -134,10 +135,27 @@ const routeDecisions = (edits: { tag: string; added: boolean }[]) =>
     .map((e) => e.tag)
     .sort();
 
-const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
+const spawnEventSessionId = (entry: ArchiveSnapshot['entries'][number]) => {
+  if (entry.kind !== 'event' || !entry.text.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(entry.text) as { spawned?: unknown; sessionId?: unknown };
+    return parsed?.spawned && typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const bySpawn = (
+  list: ArchiveSnapshot['entries'],
+  lineage?: ArchiveSnapshot['lineage'],
+  childSessionId?: string,
+) =>
   lineage &&
   list.find(
-    (e) => (lineage.toolUseId && e.callId === lineage.toolUseId) || e.id === lineage.parentEntryId,
+    (e) =>
+      (lineage.toolUseId && e.callId === lineage.toolUseId) ||
+      e.id === lineage.parentEntryId ||
+      (childSessionId && spawnEventSessionId(e) === childSessionId),
   )?.id;
 
 /** A compacted revision is refused by name; one that never was is absent. */
@@ -2127,17 +2145,9 @@ export class ArchiveStore {
       !edited &&
       recharter &&
       JSON.stringify(row.routingPlan?.overrides ?? []) !== JSON.stringify(decided);
-    const rebuilding = edited || (recharter && !deferred);
-    const plan = rebuilding
-      ? stored?.key === key && stored?.plan
-        ? storedPlanSchema.parse(stored.plan)
-        : undefined
-      : governing;
     const entries = snapshot.entries;
     const map = await this.projectMap();
     const evidence = (row.evidence ?? null) as SessionEvidence | null;
-    const at = plan ? entries.findIndex((e) => e.id === plan.throughEntryId) : -1;
-    const from = at + 1;
     const overrideTags = decided;
     const known = new Set(routing.organizations.map((o) => o.id));
     const overrides = {
@@ -2155,15 +2165,21 @@ export class ArchiveStore {
           { summary: { path: ['lineage', 'parentSessionId'], equals: snapshot.sessionId } },
         ],
       },
-      select: { summary: true, evidence: true },
+      select: { projectId: true, summary: true, evidence: true },
     });
     const children = childRows.map((child) => {
       const summary = child.summary as Summary;
       const childEvidence = (child.evidence ?? null) as SessionEvidence | null;
-      const spawnEntryId = bySpawn(entries, summary.lineage);
+      const spawnEntryId = bySpawn(entries, summary.lineage, summary.sessionId);
       return {
         spawnEntryId,
-        organizations: evidencedOrganizations(childEvidence, routing, map),
+        organizations: evidencedOrganizations(
+          childEvidence,
+          routing,
+          map,
+          undefined,
+          child.projectId ?? undefined,
+        ),
         evidence: evidenceByOrganization(childEvidence, routing, map),
         description: (summary.lineage?.description ?? summary.session?.task ?? summary.title).slice(
           0,
@@ -2182,7 +2198,7 @@ export class ArchiveStore {
       if (!parentSession) parentIssue = 'its parent session is not in this Archive';
       else if (!parentSession.plan) parentIssue = 'its parent session has no valid plan yet';
       else {
-        const spawn = bySpawn(parentSession.snapshot.entries, lineage);
+        const spawn = bySpawn(parentSession.snapshot.entries, lineage, snapshot.sessionId);
         // Without the spawn, the parent's reach is unknown: never the whole of it.
         if (!spawn) parentIssue = 'its spawn entry is not found in its parent session';
         else {
@@ -2191,6 +2207,35 @@ export class ArchiveStore {
         }
       }
     }
+    // If a subagent was previously narrowed to personal when its parent had narrower reach, and
+    // the parent now reaches an evidenced organization this plan doesn't cover, rebuild from E0 so
+    // the child can recover (sticky sensitive/held decisions still carry over).
+    const parentExpanded = Boolean(
+      governing &&
+        !overrides.personal &&
+        !alwaysPersonal(snapshot) &&
+        row.routingPlan?.due === 'related' &&
+        parentReach?.size &&
+        (() => {
+          const currentReach = planReach(governing, entries);
+          const evidenced = evidencedOrganizations(
+            evidence,
+            routing,
+            map,
+            undefined,
+            snapshot.projectId,
+          );
+          return [...parentReach].some((org) => !currentReach.has(org) && evidenced.has(org));
+        })(),
+    );
+    const rebuilding = edited || parentExpanded || (recharter && !deferred);
+    const plan = rebuilding
+      ? stored?.key === key && stored?.plan
+        ? storedPlanSchema.parse(stored.plan)
+        : undefined
+      : governing;
+    const at = plan ? entries.findIndex((e) => e.id === plan.throughEntryId) : -1;
+    const from = at + 1;
     const root =
       lineage?.kind === 'part'
         ? snapshot.sessionId
@@ -2274,6 +2319,14 @@ export class ArchiveStore {
         ? evidenceByOrganization(evidence, routing, map, new Set([entry.id]))
         : undefined;
       const foreign = context.foreignLabel.get(entry.id);
+      if (isHarnessInstructionEntry(entry))
+        return {
+          index,
+          id: entry.id,
+          kind: entry.kind,
+          text: '[harness instructions omitted]',
+          ...(own && Object.keys(own).length ? { evidence: own } : {}),
+        };
       return {
         index,
         id: entry.id,
@@ -2305,7 +2358,7 @@ export class ArchiveStore {
       }
     }
     const last = plan?.parts.at(-1);
-    const startProject = evidence?.startProjectId;
+    const startProject = sessionStartProjectId(evidence, snapshot.projectId);
     return {
       archiveId,
       ...(context.personalScope ? { personalScope: context.personalScope } : {}),
@@ -2469,6 +2522,37 @@ export class ArchiveStore {
     const holds = await this.heldBy(body.archiveId, routing);
     if (context.parentIssue) return { ...(await hold([context.parentIssue])), holds };
     if (!body.proposal) return { ...(await hold([body.failure ?? 'no plan'])), holds };
+    const instructionEntryIds = new Set(entries.filter(isHarnessInstructionEntry).map((e) => e.id));
+    // Redactions on harness-injected instruction entries never publish; on rebuild, drop those
+    // stale redactions and release holds that existed solely because of an instruction-entry hit.
+    const governingRedactions = governing
+      ? governing.redactions.filter((r) => !instructionEntryIds.has(r.entryId))
+      : [];
+    const governingHeld = (() => {
+      if (!governing) return new Set<string>();
+      const kept = new Set(governing.heldForReview);
+      const indexById = new Map(entries.map((e, i) => [e.id, i]));
+      for (const part of governing.parts) {
+        if (part.sensitive) continue;
+        const from = indexById.get(part.firstEntryId);
+        const to = indexById.get(part.lastEntryId);
+        if (from === undefined || to === undefined) continue;
+        const slice = entries.slice(from, to + 1);
+        const inPart = new Set(slice.map((e) => e.id));
+        const hasInstructionTalk = governing.redactions.some(
+          (r) =>
+            inPart.has(r.entryId) &&
+            instructionEntryIds.has(r.entryId) &&
+            PERSONAL_ONLY_REASONS.includes(r.reason),
+        );
+        if (!hasInstructionTalk) continue;
+        const hasRealHoldReason = governingRedactions.some(
+          (r) => inPart.has(r.entryId) && (PERSONAL_ONLY_REASONS.includes(r.reason) || r.echoOnly),
+        );
+        if (!hasRealHoldReason) for (const id of inPart) kept.delete(id);
+      }
+      return kept;
+    })();
     const result = validatePlan(body.proposal, {
       entries,
       routing,
@@ -2478,13 +2562,14 @@ export class ArchiveStore {
         : {}),
       ...(context.map ? { map: context.map } : {}),
       evidence: context.evidence,
+      ...(snapshot.projectId ? { projectId: snapshot.projectId } : {}),
       ...(prior ? { prior } : {}),
       from: context.from,
       through: body.through,
       clipped: new Set(
         entries
           .slice(context.from, body.through + 1)
-          .filter((e) => e.text.length > ROUTE_WINDOW_CHARS)
+          .filter((e) => !instructionEntryIds.has(e.id) && e.text.length > ROUTE_WINDOW_CHARS)
           .map((e) => e.id),
       ),
       overrides: context.overrides,
@@ -2494,7 +2579,7 @@ export class ArchiveStore {
       ...(rebuilding && governing
         ? {
             sensitive: sensitiveEntries(governing, entries, false),
-            held: new Set(governing.heldForReview),
+            held: governingHeld,
           }
         : {}),
     });
@@ -2507,7 +2592,7 @@ export class ArchiveStore {
       ];
       result.plan.redactions = [
         ...new Map(
-          [...governing.redactions, ...result.plan.redactions].map((r) => [
+          [...governingRedactions, ...result.plan.redactions].map((r) => [
             JSON.stringify([r.entryId, r.text]),
             r,
           ]),

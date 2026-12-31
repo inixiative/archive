@@ -1,4 +1,4 @@
-import { typedPrompt } from './import';
+import { isHarnessInstructionEntry, typedPrompt } from './import';
 import { type ArchiveEntry, type ArchiveSnapshot, archiveSnapshotSchema, digest } from './index';
 import { PROJECT_TAG_PREFIX } from './tags';
 
@@ -167,9 +167,12 @@ export function partSnapshot(
 ): ArchiveSnapshot {
   const keep = new Set(part.entryIds);
   const redact = (text: string) => redactText(text, redactions, { roster: part.roster ?? [] });
-  // Tool activity never publishes in a part, whatever the stored copy keeps.
+  // Tool activity and harness-injected workspace instruction blocks never publish in a part.
   const entries: ArchiveEntry[] = source.entries
-    .filter((entry) => keep.has(entry.id) && !TOOL_KINDS.has(entry.kind))
+    .filter(
+      (entry) =>
+        keep.has(entry.id) && !TOOL_KINDS.has(entry.kind) && !isHarnessInstructionEntry(entry),
+    )
     .map((entry) => ({ ...entry, text: redact(entry.text) }));
   const range = source.entries.map((e) => e.id);
   const span = range.indexOf(part.lastEntryId) - range.indexOf(part.firstEntryId) + 1;
