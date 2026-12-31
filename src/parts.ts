@@ -202,6 +202,7 @@ export function partSnapshot(
       firstEntryId: part.firstEntryId,
       lastEntryId: part.lastEntryId,
       ...(source.lineage?.agentType ? { agentType: source.lineage.agentType } : {}),
+      ...(source.lineage?.toolUseId ? { toolUseId: source.lineage.toolUseId } : {}),
     },
     // Only its organizations' project tags, and run tags so a destination can drop a run; no
     // concept tags, goals or runs of the whole session.
