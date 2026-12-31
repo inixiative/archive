@@ -3,8 +3,12 @@ import { join } from 'node:path';
 import {
   authorizingServerOrigin,
   heldSignetCredential,
+  installationPaths,
   pairInstallation,
   SignetClient,
+  SignetHolders,
+  SignetHttpError,
+  signetProof,
 } from '@inixiative/signet';
 import type { RegisteredResource, RequestedOwner } from '@inixiative/signet/contracts';
 import { z } from 'zod';
@@ -88,6 +92,7 @@ type Pairing = {
   sourceId: string;
   directory: string;
   request: { owner?: RequestedOwner; resources: RegisteredResource[] };
+  setupCode?: string;
   onReview: (review: { reviewCode: string; review: string; expiresAt: string }) => void;
   confirmOwner: (owner: { ownerName: string | null; owner: unknown }) => Promise<boolean>;
   onError?: (error: unknown) => void;
@@ -95,10 +100,37 @@ type Pairing = {
 };
 
 /**
+ * Links an open Archive registration (`reviewCode`) to an active Setup page session (`setupCode`)
+ * using this Archive's DPoP key so Kingdom opens the approval modal directly on the Setup page.
+ */
+export async function bindArchiveSetupSession(input: {
+  kingdom: string;
+  keyFile: string;
+  setupCode: string;
+  reviewCode: string;
+}) {
+  const origin = authorizingServerOrigin(input.kingdom);
+  const signal = AbortSignal.timeout(15_000);
+  const proof = await signetProof(origin, 'bindSetupSession', input.keyFile, undefined, { signal });
+  const response = await fetch(`${origin}/api/v1/access/bindSetupSession`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: { 'content-type': 'application/json', dpop: proof },
+    body: JSON.stringify({ setupCode: input.setupCode, reviewCode: input.reviewCode }),
+    signal,
+  });
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
+    throw new SignetHttpError(response.status, `Could not bind setup session (${response.status})`);
+  }
+}
+
+/**
  * Pairs this Archive with Kingdom as an Installation: a person claims the review code, the Archive
  * confirms the owner locally, then collects the Signet for its local Archive integration.
  */
 export async function pairWithKingdom(input: Pairing) {
+  const origin = authorizingServerOrigin(input.kingdom);
   const paired = await pairInstallation({
     url: input.kingdom,
     root: input.directory,
@@ -112,7 +144,18 @@ export async function pairWithKingdom(input: Pairing) {
       expiresAt: null,
       maxRequests: null,
     },
-    onReview: input.onReview,
+    onReview: (review) => {
+      if (input.setupCode) {
+        const { keyFile } = installationPaths(input.directory, origin);
+        void bindArchiveSetupSession({
+          kingdom: origin,
+          keyFile,
+          setupCode: input.setupCode,
+          reviewCode: review.reviewCode,
+        }).catch((error) => input.onError?.(error));
+      }
+      input.onReview(review);
+    },
     confirmOwner: input.confirmOwner,
     onError: input.onError,
     socketOptions: input.socketOptions,
@@ -125,6 +168,54 @@ export async function pairWithKingdom(input: Pairing) {
     libraries: await writableLibraries(paired.credentialFile),
     next: 'archive connect --kind kingdom --url KINGDOM --credential-file FILE --integration-id ID --resource-id ID --organization-id ID',
   };
+}
+
+/**
+ * Finds an already-held Signet for `kingdom` whose live description still grants `sessions.write`
+ * to one of the requested library IDs/names, avoiding redundant re-pairing during setup.
+ */
+export async function existingPairedCredential(
+  directory: string,
+  kingdom: string,
+  requestedLibraries: readonly string[],
+): Promise<{ owner: string | null; credentialFile: string; libraries: Library[] } | null> {
+  const origin = authorizingServerOrigin(kingdom);
+  const wanted = requestedLibraries.map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  if (wanted.length === 0) return null;
+  const holders = new SignetHolders();
+  for (const credentialFile of heldSignets(directory)) {
+    try {
+      const credential = await heldSignetCredential(credentialFile);
+      if (!credential || authorizingServerOrigin(credential.url) !== origin) continue;
+      const view = await holders.get(
+        { url: origin, signetId: credential.signetId, credentialFile },
+        10_000,
+      );
+      if (view.status !== 'described' || !view.description) continue;
+      const libraries =
+        view.description.operations
+          .find((operation) => operation.key === 'sessions.write')
+          ?.resources.map((resource) => ({
+            integrationId: resource.integrationId,
+            resourceId: resource.id,
+            name: resource.name,
+          })) ?? [];
+      const matches = libraries.some(
+        (library) =>
+          wanted.includes(library.resourceId.toLowerCase()) ||
+          wanted.includes(library.name.toLowerCase()),
+      );
+      if (!matches) continue;
+      return {
+        owner: view.holder?.owner?.name ?? null,
+        credentialFile,
+        libraries,
+      };
+    } catch {
+      // Ignore expired, revoked, or unreadable credentials and continue scanning.
+    }
+  }
+  return null;
 }
 
 class PersonalOwnerMismatch extends Error {}
