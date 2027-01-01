@@ -649,7 +649,7 @@ export type PublishedPart = {
  */
 export function publishedParts(
   plan: StoredPlan,
-  entries: Pick<ArchiveEntry, 'id'>[],
+  entries: (Pick<ArchiveEntry, 'id' | 'text'> & { kind?: ArchiveEntry['kind'] })[],
   foreign: ReadonlyMap<string, ReadonlySet<string> | null>,
   sticky: ReadonlySet<string> = new Set(),
 ): PublishedPart[] {
@@ -669,13 +669,15 @@ export function publishedParts(
     if (!organizations.length || from === undefined || to === undefined) continue;
     const entryIds = entries
       .slice(from, to + 1)
-      .map((e) => e.id)
-      .filter((id) => {
+      .filter((entry) => {
+        if (isHarnessInstructionEntry(entry)) return false;
+        const id = entry.id;
         if (pruned.has(id) || sticky.has(id)) return false;
         if (!foreign.has(id)) return true;
         const reach = foreign.get(id);
         return Boolean(reach && organizations.every((o) => reach.has(o)));
-      });
+      })
+      .map((e) => e.id);
     if (entryIds.length)
       out.push({
         firstEntryId: part.firstEntryId,

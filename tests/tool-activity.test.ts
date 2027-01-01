@@ -427,6 +427,5 @@ test('spawn_agent strip preserves task_name and child sessionId from its matchin
     spawned: 'spawn_agent',
     description: 'l2_scope_review',
     sessionId: '01a2b367-b972-7542-addc-47bcbae0ed36',
-    taskName: '/root/l2_scope_review',
   });
 });

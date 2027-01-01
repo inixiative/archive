@@ -6,7 +6,7 @@ import {
   archiveSnapshotSchema,
 } from './index';
 import { addInstructions, type InstructionFile } from './instructions';
-import { personToolResults } from './tool-activity';
+import { personToolResults, SPAWN_CALL_NAMES } from './tool-activity';
 
 /** A transcript that names its session but holds no turns: nothing to capture, not a failure. */
 export class EmptyTranscript extends Error {}
@@ -301,15 +301,13 @@ export function importTranscriptLines(
   let copiedHistory = false;
   let codexAgentPath: string | undefined;
   let codexMatchedSpawn: { callId: string; entryId?: string } | undefined;
-  let codexLastSpawn: { callId: string; entryId?: string } | undefined;
   let codexLastCopiedEntryId: string | undefined;
   const attachCodexSpawnLineage = () => {
     if (!lineage) return;
     if (lineage.kind === 'subagent') {
-      const found = codexMatchedSpawn ?? codexLastSpawn;
-      if (found) {
-        lineage.toolUseId ??= found.callId;
-        if (found.entryId) lineage.parentEntryId ??= found.entryId;
+      if (codexMatchedSpawn) {
+        lineage.toolUseId ??= codexMatchedSpawn.callId;
+        if (codexMatchedSpawn.entryId) lineage.parentEntryId ??= codexMatchedSpawn.entryId;
       }
     } else if (lineage.kind === 'fork' && codexLastCopiedEntryId) {
       lineage.parentEntryId ??= codexLastCopiedEntryId;
@@ -407,27 +405,32 @@ export function importTranscriptLines(
           if (p.type === 'message' && ['user', 'assistant'].includes(p.role) && itemId) {
             const blocks: any[] = Array.isArray(p.content) ? p.content : [];
             for (const [i, block] of blocks.entries())
-              if (['input_text', 'output_text', 'text'].includes(block?.type))
+              if (['input_text', 'output_text', 'text'].includes(block?.type) && text(block?.text))
                 codexLastCopiedEntryId = `${itemId}:text-${i}`;
           } else if (['function_call', 'custom_tool_call'].includes(p.type)) {
             const entryId = itemId ? `${itemId}:call` : undefined;
-            if (entryId) codexLastCopiedEntryId = entryId;
-            if (lineage?.kind === 'subagent' && p.name === 'spawn_agent' && text(p.call_id)) {
-              const call = { callId: p.call_id as string, ...(entryId ? { entryId } : {}) };
-              codexLastSpawn = call;
-              if (codexAgentPath) {
-                let taskName: string | undefined;
-                try {
-                  const parsed =
-                    typeof p.arguments === 'string' ? JSON.parse(p.arguments) : p.arguments;
-                  taskName = text(parsed?.task_name);
-                } catch {
-                  // Ignore malformed arguments; fall back to last spawn call.
-                }
-                const target = codexAgentPath.split('/').at(-1);
-                if (taskName && (taskName === codexAgentPath || taskName === target))
-                  codexMatchedSpawn = call;
+            if (entryId && typeof p.name === 'string' && SPAWN_CALL_NAMES.includes(p.name))
+              codexLastCopiedEntryId = entryId;
+            if (
+              lineage?.kind === 'subagent' &&
+              p.name === 'spawn_agent' &&
+              text(p.call_id) &&
+              codexAgentPath
+            ) {
+              let taskName: string | undefined;
+              try {
+                const parsed =
+                  typeof p.arguments === 'string' ? JSON.parse(p.arguments) : p.arguments;
+                taskName = text(parsed?.task_name);
+              } catch {
+                // Ignore malformed arguments; parent spawn event carries authoritative sessionId.
               }
+              const target = codexAgentPath.split('/').at(-1);
+              if (taskName && (taskName === codexAgentPath || taskName === target))
+                codexMatchedSpawn = {
+                  callId: p.call_id as string,
+                  ...(entryId ? { entryId } : {}),
+                };
             }
           }
         }

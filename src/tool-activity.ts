@@ -137,38 +137,44 @@ export function personToolResults(entries: ArchiveEntry[]) {
  * shape: subagent spawns, which a child's `lineage.toolUseId` points at, and a Codex
  * `request_user_input_async` question whose answer message does not repeat it.
  */
+/** Tool call names kept as compact spawn events when stripping tool activity. */
+export const SPAWN_CALL_NAMES: readonly string[] = [
+  'Agent',
+  'Task',
+  'spawn_agent',
+  'subagent_spawn',
+];
+
 const CALL_SHAPES: {
   shape: string;
-  keep: (call: ToolCall, entry: ArchiveEntry, entries: ArchiveEntry[]) => object | undefined;
+  keep: (
+    call: ToolCall,
+    entry: ArchiveEntry,
+    entries: ArchiveEntry[],
+    resultsByCallId: ReadonlyMap<string, ArchiveEntry>,
+  ) => object | undefined;
 }[] = [
   {
     shape: 'spawn',
-    keep: (call, entry, entries) => {
-      if (!['Agent', 'Task', 'spawn_agent', 'subagent_spawn'].includes(call.name)) return undefined;
+    keep: (call, entry, _entries, resultsByCallId) => {
+      if (!SPAWN_CALL_NAMES.includes(call.name)) return undefined;
       const detail =
         string(call.input?.description) ??
         string(call.input?.task_name) ??
         string(call.input?.agent_type) ??
         string(call.input?.subagent_type);
       const output = entry.callId
-        ? record(
-            parse(
-              entries.find((other) => other.kind === 'tool-result' && other.callId === entry.callId)
-                ?.text ?? '',
-            ),
-          )
+        ? record(parse(resultsByCallId.get(entry.callId)?.text ?? ''))
         : undefined;
       const sessionId =
         string(output?.sessionId) ??
         string(output?.agent_id) ??
         string(output?.thread_id) ??
         string(output?.session_id);
-      const taskName = string(output?.task_name);
       return {
         spawned: call.name,
         ...(detail ? { description: detail.slice(0, 500) } : {}),
         ...(sessionId ? { sessionId } : {}),
-        ...(taskName ? { taskName } : {}),
       };
     },
   },
@@ -208,13 +214,18 @@ export function withoutToolActivity(
 ) {
   const kinds: readonly string[] = TOOL_ACTIVITY_KINDS;
   const personal = personToolResults(snapshot.entries);
+  const resultsByCallId = new Map(
+    personal.flatMap((entry) =>
+      entry.kind === 'tool-result' && entry.callId ? [[entry.callId, entry] as const] : [],
+    ),
+  );
   const dropped: ArchiveEntry[] = [];
   const entries = personal.flatMap((entry): ArchiveEntry[] => {
     if (!kinds.includes(entry.kind)) return [entry];
     dropped.push(entry);
     const call = entry.kind === 'tool-call' ? toolCall(entry) : undefined;
     const kept = call
-      ? CALL_SHAPES.map(({ keep }) => keep(call, entry, personal)).find(Boolean)
+      ? CALL_SHAPES.map(({ keep }) => keep(call, entry, personal, resultsByCallId)).find(Boolean)
       : undefined;
     if (!kept) return [];
     return [

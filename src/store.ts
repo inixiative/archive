@@ -36,7 +36,7 @@ import {
   UNROUTED,
 } from './index';
 import { type InstructionFile, instructionFileSchema, instructionsKey } from './instructions';
-import { PERSONAL_ONLY_REASONS, partSnapshot } from './parts';
+import { partSnapshot } from './parts';
 import { RevisionCompacted } from './revision-compacted';
 import {
   FAILED_CALL,
@@ -139,7 +139,9 @@ const spawnEventSessionId = (entry: ArchiveSnapshot['entries'][number]) => {
   if (entry.kind !== 'event' || !entry.text.startsWith('{')) return undefined;
   try {
     const parsed = JSON.parse(entry.text) as { spawned?: unknown; sessionId?: unknown };
-    return parsed?.spawned && typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined;
+    return typeof parsed?.spawned === 'string' && typeof parsed.sessionId === 'string'
+      ? parsed.sessionId
+      : undefined;
   } catch {
     return undefined;
   }
@@ -149,14 +151,17 @@ const bySpawn = (
   list: ArchiveSnapshot['entries'],
   lineage?: ArchiveSnapshot['lineage'],
   childSessionId?: string,
-) =>
-  lineage &&
-  list.find(
-    (e) =>
-      (lineage.toolUseId && e.callId === lineage.toolUseId) ||
-      e.id === lineage.parentEntryId ||
-      (childSessionId && spawnEventSessionId(e) === childSessionId),
+) => {
+  if (!lineage) return undefined;
+  // Exact child sessionId on a kept spawn event is authoritative over copied-history hints.
+  if (childSessionId) {
+    const exact = list.find((e) => spawnEventSessionId(e) === childSessionId);
+    if (exact) return exact.id;
+  }
+  return list.find(
+    (e) => (lineage.toolUseId && e.callId === lineage.toolUseId) || e.id === lineage.parentEntryId,
   )?.id;
+};
 
 /** A compacted revision is refused by name; one that never was is absent. */
 const noRevision = (kept: number, revision?: number): undefined => {
@@ -2129,10 +2134,11 @@ export class ArchiveStore {
     const governing = session.plan;
     const decided = routeDecisions(row.tagEdits);
     const stored = row.routingPlan?.rebuild as
-      | { key?: string; plan?: unknown; edited?: boolean }
+      | { key?: string; plan?: unknown; edited?: boolean; expanded?: boolean }
       | null
       | undefined;
     const edited = stored?.edited === true;
+    const expanded = stored?.expanded === true;
     const recharter = Boolean(
       governing &&
         key &&
@@ -2211,10 +2217,11 @@ export class ArchiveStore {
     // the parent now reaches an evidenced organization this plan doesn't cover, rebuild from E0 so
     // the child can recover (sticky sensitive/held decisions still carry over).
     const parentExpanded = Boolean(
-      governing &&
+      !deferred &&
+        governing &&
         !overrides.personal &&
         !alwaysPersonal(snapshot) &&
-        row.routingPlan?.due === 'related' &&
+        (expanded || row.routingPlan?.due === 'related') &&
         parentReach?.size &&
         (() => {
           const currentReach = planReach(governing, entries);
@@ -2287,6 +2294,7 @@ export class ArchiveStore {
       parent,
       governing,
       edited,
+      expanded: parentExpanded,
       rebuilding,
       deferred,
       parentArchiveId:
@@ -2499,8 +2507,17 @@ export class ArchiveStore {
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
           // One whose call failed was not judged: it stays as it was, to go on at the next try.
           ...(failedCall && (rebuilding || deferred)
-            ? { key: before!.key }
-            : { rebuild: context.edited ? { edited: true } : Prisma.DbNull }),
+            ? {
+                key: before!.key,
+                ...(context.expanded && !before?.rebuild
+                  ? { rebuild: { expanded: true } as Prisma.InputJsonValue }
+                  : {}),
+              }
+            : {
+                rebuild: context.edited
+                  ? ({ edited: true } as Prisma.InputJsonValue)
+                  : Prisma.DbNull,
+              }),
           // Nor was a person's decision applied: the next try still has to.
           ...(failedCall ? { overrides: before?.overrides ?? [] } : {}),
         };
@@ -2523,36 +2540,6 @@ export class ArchiveStore {
     if (context.parentIssue) return { ...(await hold([context.parentIssue])), holds };
     if (!body.proposal) return { ...(await hold([body.failure ?? 'no plan'])), holds };
     const instructionEntryIds = new Set(entries.filter(isHarnessInstructionEntry).map((e) => e.id));
-    // Redactions on harness-injected instruction entries never publish; on rebuild, drop those
-    // stale redactions and release holds that existed solely because of an instruction-entry hit.
-    const governingRedactions = governing
-      ? governing.redactions.filter((r) => !instructionEntryIds.has(r.entryId))
-      : [];
-    const governingHeld = (() => {
-      if (!governing) return new Set<string>();
-      const kept = new Set(governing.heldForReview);
-      const indexById = new Map(entries.map((e, i) => [e.id, i]));
-      for (const part of governing.parts) {
-        if (part.sensitive) continue;
-        const from = indexById.get(part.firstEntryId);
-        const to = indexById.get(part.lastEntryId);
-        if (from === undefined || to === undefined) continue;
-        const slice = entries.slice(from, to + 1);
-        const inPart = new Set(slice.map((e) => e.id));
-        const hasInstructionTalk = governing.redactions.some(
-          (r) =>
-            inPart.has(r.entryId) &&
-            instructionEntryIds.has(r.entryId) &&
-            PERSONAL_ONLY_REASONS.includes(r.reason),
-        );
-        if (!hasInstructionTalk) continue;
-        const hasRealHoldReason = governingRedactions.some(
-          (r) => inPart.has(r.entryId) && (PERSONAL_ONLY_REASONS.includes(r.reason) || r.echoOnly),
-        );
-        if (!hasRealHoldReason) for (const id of inPart) kept.delete(id);
-      }
-      return kept;
-    })();
     const result = validatePlan(body.proposal, {
       entries,
       routing,
@@ -2579,7 +2566,7 @@ export class ArchiveStore {
       ...(rebuilding && governing
         ? {
             sensitive: sensitiveEntries(governing, entries, false),
-            held: governingHeld,
+            held: new Set(governing.heldForReview),
           }
         : {}),
     });
@@ -2592,7 +2579,7 @@ export class ArchiveStore {
       ];
       result.plan.redactions = [
         ...new Map(
-          [...governingRedactions, ...result.plan.redactions].map((r) => [
+          [...governing.redactions, ...result.plan.redactions].map((r) => [
             JSON.stringify([r.entryId, r.text]),
             r,
           ]),
@@ -2613,6 +2600,7 @@ export class ArchiveStore {
               key: body.key,
               plan: result.plan,
               ...(context.edited ? { edited: true } : {}),
+              ...(context.expanded ? { expanded: true } : {}),
             } as Prisma.InputJsonValue,
             due: 'charter',
             // This window was answered: a later failure is the first in a row again.
@@ -3045,7 +3033,7 @@ export class ArchiveStore {
       const parent = await this.checkedPlan(id);
       if (!parent) return false;
       const entries = (await this.plannedSession(id))?.snapshot.entries;
-      const spawn = entries && bySpawn(entries, lineage);
+      const spawn = entries && bySpawn(entries, lineage, session.summary.sessionId);
       if (!spawn) return false;
       const reach = planReach(parent.plan, entries, spawn);
       if (destination ? !reach.has(destination) : !row.routedTo.some((o) => reach.has(o)))

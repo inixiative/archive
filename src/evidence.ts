@@ -154,13 +154,10 @@ export function sessionEvidence(
     }
   }
   const start = at ? resolvePath(resolve(at)) : undefined;
-  const startProjectId =
-    start?.projectId ??
-    (!at && raw.projectId && raw.projectId !== UNROUTED ? raw.projectId : undefined);
   return {
     key: projectMapKey(map),
     ...(at ? { cwd: at } : {}),
-    ...(startProjectId ? { startProjectId } : {}),
+    ...(start ? { startProjectId: start.projectId } : {}),
     anchors: anchors.filter((a) => a.writes || a.reads || a.repositories || a.references),
     unattributedWrites,
   };
