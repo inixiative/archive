@@ -695,6 +695,7 @@ test('R3 through Kingdom: a listed copy this Archive knows is deleted; one it ca
       { id: deleted, destination: kingdom.origin, status: 'deleted' },
     ]);
     expect(kingdom.executed.map((e) => e.operation)).toEqual(['documents.read', 'sessions.delete']);
+    expect(kingdom.executed[0]?.input).toMatchObject({ limit: 50 });
   } finally {
     kingdom.stop();
     rmSync(directory, { recursive: true, force: true });

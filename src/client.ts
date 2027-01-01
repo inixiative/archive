@@ -249,7 +249,7 @@ async function heldCopies(store: ArchiveStore, destination: ArchiveDestination, 
   if (destination.kind === 'kingdom') {
     const result = (await kingdomArchiveOperation(destination, 'documents.read', {
       fields: ['id'],
-      limit: 100,
+      limit: 50,
     })) as { documents?: { id?: unknown }[] } | undefined;
     const ids = (result?.documents ?? []).flatMap((d) => (typeof d.id === 'string' ? [d.id] : []));
     return [...(await store.knownIds(ids))].map((id): { id: string; digest?: string } => ({ id }));
