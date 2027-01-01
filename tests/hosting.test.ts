@@ -624,26 +624,6 @@ test('R2, R3, cleanup: deletes survive a local delete, reconciliation finds copi
     await send(ours('whole'));
     await local.delivered(whole.id, identity, whole.digest);
     await local.setProjectMap({ projects: [] });
-    await local
-      .recordPlan(
-        {
-          archiveId: whole.id,
-          digest: whole.digest,
-          through: 0,
-          key: 'k',
-          by: 'test',
-          proposal: {
-            parts: [{ from: 0, to: 0, organizations: ['westwind'] }],
-            prune: [],
-            redactions: [],
-            rationale: '',
-          },
-        },
-        routing([destination]),
-      )
-      .catch(() => undefined);
-    // The plan needs evidence; a person's decision stands in for it here.
-    await local.tag(whole.id, { add: ['route:westwind'] });
     const planned = await local.recordPlan(
       {
         archiveId: whole.id,

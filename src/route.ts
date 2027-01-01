@@ -16,6 +16,7 @@ import {
   type ProjectMap,
   type SessionEvidence,
 } from './evidence';
+import { isHarnessInstructionEntry } from './import';
 import type { ArchiveEntry, ArchiveSnapshot } from './index';
 import { PERSONAL_ONLY_REASONS, REDACTION_REASONS, type Redaction } from './parts';
 import { pool, type SuggestModel, type TokenUsage } from './suggest';
@@ -31,8 +32,8 @@ export const FAILED_CALL = 'model: ';
  * 2026-12-27 (usage limits apart), 64 did not repeat and none came more than three in a row.
  */
 export const FAILED_CALL_TRIES = 4;
-/** The routing planner's model: Claude Sonnet 5.5 at low effort on the personal Claude login. */
-export const DEFAULT_ROUTE_MODEL = 'claude-sonnet-5-5';
+/** The routing planner's model: Claude Sonnet 5.6 at low effort on the personal Claude login. */
+export const DEFAULT_ROUTE_MODEL = 'claude-sonnet-5-6';
 export const ROUTE_EFFORT = 'low';
 /** A person's ownership decision, as a tag edit: `route:<organization>` or `route:personal`. */
 export const ROUTE_TAG_PREFIX = 'route:';
@@ -48,7 +49,7 @@ You get entries E<n> (only those not planned yet), the evidence of where each en
 Cut the new entries into parts, contiguous ranges, and give each part the organizations whose work it is:
 - Work for an organization means the session was doing that organization's work: changing its repositories, reviewing its pull requests, debugging its systems. Where files changed is strong evidence; reading or mentioning something is weak. A session started in one folder can be another organization's work.
 - A part may go to several organizations when it is truly work for each. Use "personal" for anything that is not clearly some organization's work, and whenever you are unsure.
-- Some talk is personal whatever organization it is about, even the person's own company: career or job talk (job searches, interviews, a day job, leaving, compensation), investor or advisor talk (fundraising, investors, advisors, the person's other companies), and complaints about or disparaging remarks on coworkers (see the roster: blame, judgments, who broke or deleted what). It never reaches any organization. A part that is mostly such talk is personal; inside a work part, redact it.
+- Some talk is personal whatever organization it is about, even the person's own company: career or job talk (job searches, interviews, a day job, leaving, compensation), investor or advisor talk (fundraising, investors, advisors, the person's other companies), and complaints about or disparaging remarks on coworkers (see the roster: blame, judgments, who broke or deleted what). It never reaches any organization. A part that is mostly such talk is personal; inside a work part, redact it. Routine workspace rules, repo/project names, or technical comparisons to another codebase are not career or investor talk.
 - Mark a personal part "sensitive": true when it is personal because of what it says: the talk above, personal life, health, money.
 - Inside a work part, prune entries irrelevant to that work, and redact spans that must not reach the organization: the always-personal talk above, personal life, secrets (tokens, passwords, keys). A redaction quotes the exact text from one entry, character for character, as short as covers it; it is replaced with a marker.
 - To continue the plan's last part with the first new entries, set "continues": true on your first part (same organizations).
@@ -304,10 +305,11 @@ export type ChildEvidence = { spawnEntryId?: string; organizations: ReadonlySet<
 /** What validation checks a proposed plan against. */
 export type ValidationContext = {
   /** The session's entries, stripped of tool activity: what the planner read. */
-  entries: Pick<ArchiveEntry, 'id' | 'text'>[];
+  entries: (Pick<ArchiveEntry, 'id' | 'text'> & { kind?: ArchiveEntry['kind'] })[];
   routing: Routing;
   map?: ProjectMap;
   evidence?: SessionEvidence | null;
+  projectId?: string;
   /** The valid plan this one follows; its parts stand and its decisions are sticky. */
   prior?: StoredPlan;
   /** The first entry index the proposal plans, and the last. */
@@ -357,7 +359,13 @@ export function validatePlan(proposal: ProposedPlan, context: ValidationContext)
   const allowedFor = (range: Pick<ArchiveEntry, 'id'>[]) => {
     const ids = new Set(range.map((e) => e.id));
     return allowedOrganizations(
-      evidencedOrganizations(context.evidence, context.routing, context.map, ids),
+      evidencedOrganizations(
+        context.evidence,
+        context.routing,
+        context.map,
+        ids,
+        context.projectId,
+      ),
       context.children
         .filter((child) => child.spawnEntryId && ids.has(child.spawnEntryId))
         .map((child) => child.organizations),
@@ -388,6 +396,8 @@ export function validatePlan(proposal: ProposedPlan, context: ValidationContext)
       issues.push(`redaction in E${r.entry} is outside the entries planned`);
       continue;
     }
+    // Harness-injected workspace instruction blocks never publish in parts.
+    if (isHarnessInstructionEntry(entry)) continue;
     const problem = !reason
       ? `its redaction in E${r.entry} has no listed reason (${r.reason})`
       : !r.text || r.text.length > 2_000 || !entry.text.includes(r.text)
@@ -589,13 +599,16 @@ export function validatePlan(proposal: ProposedPlan, context: ValidationContext)
  */
 export function holdPersonalTalk(
   plan: StoredPlan,
-  entries: Pick<ArchiveEntry, 'id'>[],
+  entries: (Pick<ArchiveEntry, 'id' | 'text'> & { kind?: ArchiveEntry['kind'] })[],
   routing: Routing,
 ) {
   if (routing.personalSpans !== 'hold') return [];
   const notes: string[] = [];
   const index = new Map(entries.map((e, i) => [e.id, i]));
-  const talk = plan.redactions.filter((r) => PERSONAL_ONLY_REASONS.includes(r.reason));
+  const instructionEntryIds = new Set(entries.filter(isHarnessInstructionEntry).map((e) => e.id));
+  const talk = plan.redactions.filter(
+    (r) => PERSONAL_ONLY_REASONS.includes(r.reason) && !instructionEntryIds.has(r.entryId),
+  );
   const held = new Set(plan.heldForReview);
   plan.parts = plan.parts.map((part) => {
     if (part.organizations.every((o) => o === PERSONAL)) return part;
@@ -636,7 +649,7 @@ export type PublishedPart = {
  */
 export function publishedParts(
   plan: StoredPlan,
-  entries: Pick<ArchiveEntry, 'id'>[],
+  entries: (Pick<ArchiveEntry, 'id' | 'text'> & { kind?: ArchiveEntry['kind'] })[],
   foreign: ReadonlyMap<string, ReadonlySet<string> | null>,
   sticky: ReadonlySet<string> = new Set(),
 ): PublishedPart[] {
@@ -656,13 +669,15 @@ export function publishedParts(
     if (!organizations.length || from === undefined || to === undefined) continue;
     const entryIds = entries
       .slice(from, to + 1)
-      .map((e) => e.id)
-      .filter((id) => {
+      .filter((entry) => {
+        if (isHarnessInstructionEntry(entry)) return false;
+        const id = entry.id;
         if (pruned.has(id) || sticky.has(id)) return false;
         if (!foreign.has(id)) return true;
         const reach = foreign.get(id);
         return Boolean(reach && organizations.every((o) => reach.has(o)));
-      });
+      })
+      .map((e) => e.id);
     if (entryIds.length)
       out.push({
         firstEntryId: part.firstEntryId,
@@ -788,7 +803,7 @@ These never reach any organization, whichever it is, even the person's own compa
 - complaints about or disparaging remarks on coworkers: blame, judgments of them, who broke or deleted what;
 - career or job talk: job searches, interviews, leaving, a day job, compensation;
 - investor or advisor talk: fundraising, investors, advisors, the person's other companies.
-Find every such span in the part, not only the first: check each entry.
+Find every such span in the part, not only the first: check each entry. Routine workspace rules, repo/project names, or technical comparisons to another codebase are not career or investor talk.
 
 Also remove:
 - personal life, health, money;

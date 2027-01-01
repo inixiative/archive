@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Routing } from './config';
-import { type ArchiveSnapshot, digest } from './index';
+import { type ArchiveSnapshot, digest, UNROUTED } from './index';
 import {
   PROJECT_TAG_PREFIX,
   projectPaths,
@@ -163,6 +163,21 @@ export function sessionEvidence(
   };
 }
 
+/**
+ * The project a session started in for routing evidence: the resolved directory's project when
+ * captured with a working directory, else the session's own `projectId` (when not `unrouted`) for
+ * headless writers like Foundry that send no local `cwd`.
+ */
+export function sessionStartProjectId(
+  evidence: SessionEvidence | null | undefined,
+  projectId?: string,
+) {
+  return (
+    evidence?.startProjectId ??
+    (!evidence?.cwd && projectId && projectId !== UNROUTED ? projectId : undefined)
+  );
+}
+
 /** Writes, reads and references per organization ("personal" for projects in none). */
 export type OrganizationEvidence = Record<
   string,
@@ -220,8 +235,9 @@ export function evidencedOrganizations(
   routing: Routing,
   map: ProjectMap | undefined,
   entryIds?: ReadonlySet<string>,
+  projectId?: string,
 ) {
-  const start = evidence?.startProjectId;
+  const start = sessionStartProjectId(evidence, projectId);
   return organizationsWithEvidence(
     evidenceByOrganization(evidence, routing, map, entryIds),
     start ? routing.organizations.find((o) => o.projects.includes(start))?.id : undefined,

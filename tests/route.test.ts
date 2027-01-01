@@ -10,7 +10,7 @@ import {
   sessionDestinations,
   sessionOrganizations,
 } from '../src/config';
-import { quotedOrigins } from '../src/import';
+import { importTranscript, isHarnessInstructionEntry, quotedOrigins } from '../src/import';
 import { type ArchiveEntry, archiveKey, archiveSnapshotSchema } from '../src/index';
 import {
   type ProposedPlan,
@@ -2003,4 +2003,462 @@ test('a rebuild shows the effective hold at its current positions and can route 
     'Update the docs',
     'Docs updated',
   ]);
+});
+
+test('harness-injected AGENTS.md instruction entries are omitted from planner, sensitivity pass, publishedParts, and wholeTo', async () => {
+  const agentsEntry = {
+    kind: 'event' as const,
+    text: '# AGENTS.md instructions for /w\n\n<INSTRUCTIONS>\nWork computer routing rule: Acme work runs on the work MacBook Air.\n</INSTRUCTIONS>',
+  };
+  expect(isHarnessInstructionEntry(agentsEntry)).toBe(true);
+  expect(isHarnessInstructionEntry({ kind: 'user', text: agentsEntry.text })).toBe(false);
+  expect(
+    isHarnessInstructionEntry({
+      kind: 'event',
+      text: '<task-notification><task-id>a1</task-id></task-notification>',
+    }),
+  ).toBe(false);
+
+  const { store, archive } = await setup();
+  const s = session('agents-md-hold', [
+    agentsEntry,
+    { kind: 'user', text: 'Review the template PR' },
+    call({ file_path: '/w/template/a.ts' }),
+    { kind: 'assistant', text: 'Looks good.' },
+  ]);
+  const { id } = await store.capture(s, { cwd: '/w/template' });
+
+  const planned = scripted([plan([{ from: 0, to: 2, organizations: ['inixiative'] }])]);
+  const result = await planSession(archive, planned.model, id);
+  expect(result.status).toBe('valid');
+  // Planner saw the placeholder, not the AGENTS.md body; sensitivity pass never saw E0 either.
+  expect(planned.seen[0]).toContain('[harness instructions omitted]');
+  expect(planned.seen.join('\n')).not.toContain('work MacBook Air');
+  expect(planned.checkContexts).toHaveLength(1);
+  // E0 never appears in the published part and wholeTo stays empty (leaked whole copy not kept).
+  const rp = await store.db.routingPlan.findUniqueOrThrow({ where: { archiveId: id } });
+  expect(rp.wholeTo).toEqual([]);
+  const routed = await store.list({ exempt: 'include', parts: 'only' });
+  expect(routed).toHaveLength(1);
+  expect((await store.read(routed[0]!.id))!.snapshot.entries.map((e) => e.text)).toEqual([
+    'Review the template PR',
+    'Looks good.',
+  ]);
+  // A part covering only an instruction entry emits no empty part.
+  expect(
+    publishedParts(
+      {
+        parts: [
+          {
+            firstEntryId: 'agents-md-hold-0',
+            lastEntryId: 'agents-md-hold-0',
+            organizations: ['inixiative'],
+            sensitive: false,
+            confidence: 0.9,
+            rationale: 'only instructions',
+          },
+        ],
+        prune: [],
+        redactions: [],
+        rationale: '',
+        throughEntryId: 'agents-md-hold-0',
+        sensitive: [],
+        heldForReview: [],
+      },
+      [{ id: 'agents-md-hold-0', kind: 'event', text: agentsEntry.text }],
+      new Map(),
+    ),
+  ).toEqual([]);
+});
+
+test('a subagent narrowed to personal when its parent was personal rebuilds and recovers when the parent expands to its org', async () => {
+  const { store, archive } = await setup();
+  const parent = session('expand-parent', [
+    { kind: 'user', text: 'Check template' },
+    {
+      kind: 'tool-call',
+      text: JSON.stringify({ name: 'Agent', input: { description: 'Review template' } }),
+    },
+    call({ file_path: '/w/template/a.ts' }),
+    { kind: 'assistant', text: 'Done' },
+  ]);
+  parent.entries[1]!.callId = 'toolu_expand_1';
+  const { id: parentId } = await store.capture(parent, { cwd: '/w/template' });
+  const child = {
+    ...session('expand-parent/agent-1', [
+      { kind: 'user', text: 'Review template files' },
+      call({ file_path: '/w/template/b.ts' }),
+      { kind: 'assistant', text: 'Reviewed' },
+    ]),
+    lineage: {
+      kind: 'subagent' as const,
+      parentSessionId: 'expand-parent',
+      rootSessionId: 'expand-parent',
+      toolUseId: 'toolu_expand_1',
+    },
+  };
+  const { id: childId } = await store.capture(child, { cwd: '/w/template' });
+
+  // First: parent is temporarily routed personal, so child gets narrowed to personal.
+  await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 2, organizations: ['personal'] }])]).model,
+    parentId,
+  );
+  const firstChild = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 1, organizations: ['inixiative'] }])]).model,
+    childId,
+  );
+  expect(firstChild.status).toBe('valid');
+  expect(firstChild.parts).toEqual([]);
+
+  // Parent is re-routed to inixiative via tag edit + planSession -> marks child due: 'related'.
+  await store.capture(
+    {
+      ...parent,
+      capturedAt: 10,
+      entries: [
+        ...parent.entries,
+        {
+          id: 'expand-parent-more',
+          kind: 'user',
+          text: 'Ship it',
+          timestamp: 10,
+          sourceRef: 'l:9',
+        },
+      ],
+    },
+    { cwd: '/w/template' },
+  );
+  // Reset parent to rebuild as inixiative.
+  await store.db.routingPlan.delete({ where: { archiveId: parentId } });
+  await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 3, organizations: ['inixiative'] }])]).model,
+    parentId,
+  );
+
+  // Child is marked due: 'related' and recovers across multiple windows via persisted expanded flag.
+  const childRow = await store.db.routingPlan.findUniqueOrThrow({ where: { archiveId: childId } });
+  expect(childRow.due).toBe('related');
+  const recovered = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 1, organizations: ['inixiative'] }])]).model,
+    childId,
+  );
+  expect(recovered.status).toBe('valid');
+  expect(recovered.parts).toHaveLength(1);
+  expect(recovered.parts?.[0]?.organizations).toEqual(['inixiative']);
+
+  // Also verify multi-window parentExpanded recovery doesn't stall after window 0 sets due='charter'.
+  const bigChild = {
+    ...session('expand-parent/agent-2', [
+      { kind: 'user', text: 'w0 '.repeat(60_000) },
+      call({ file_path: '/w/template/c.ts' }),
+      { kind: 'assistant', text: 'w1 '.repeat(60_000) },
+    ]),
+    lineage: {
+      kind: 'subagent' as const,
+      parentSessionId: 'expand-parent',
+      rootSessionId: 'expand-parent',
+      toolUseId: 'toolu_expand_1',
+    },
+  };
+  const { id: bigChildId } = await store.capture(bigChild, { cwd: '/w/template' });
+  const bigHead = (await store.head(bigChildId))!;
+  const bigModel = scripted([]).model;
+  await store.db.routingPlan.create({
+    data: {
+      archiveId: bigChildId,
+      version: 1,
+      status: 'valid',
+      key: routeKey(bigModel.model),
+      by: bigModel.model,
+      digest: bigHead.digest,
+      entries: 2,
+      at: 1,
+      due: 'related',
+      plan: {
+        parts: [
+          {
+            firstEntryId: 'expand-parent/agent-2-0',
+            lastEntryId: 'expand-parent/agent-2-2',
+            organizations: ['personal'],
+            sensitive: false,
+            confidence: 0.8,
+            rationale: 'narrowed earlier',
+          },
+        ],
+        prune: [],
+        redactions: [],
+        rationale: 'narrowed earlier',
+        throughEntryId: 'expand-parent/agent-2-2',
+        sensitive: [],
+        heldForReview: [],
+      },
+    },
+  });
+  const w0 = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 0, organizations: ['inixiative'] }])]).model,
+    bigChildId,
+  );
+  expect(w0.status).toBe('valid');
+  const midRow = await store.db.routingPlan.findUniqueOrThrow({ where: { archiveId: bigChildId } });
+  expect(midRow.due).toBe('charter');
+  const w1 = await planSession(
+    archive,
+    scripted([plan([{ from: 1, to: 1, continues: true, organizations: ['inixiative'] }])]).model,
+    bigChildId,
+  );
+  expect(w1.status).toBe('valid');
+  expect(w1.parts).toHaveLength(1);
+  expect(w1.parts?.[0]?.organizations).toEqual(['inixiative']);
+});
+
+test('Codex subagent, fork (with trailing stripped tool call), and spawnEventSessionId precedence validate cleanly and pass sensitivityChecked', async () => {
+  const parentSid = '01a2b0c7-d033-7491-913c-d5ee847215dd';
+  const childSid = '01a2b367-b972-7542-addc-47bcbae0ed36';
+  const unmatchedChildSid = '01a2b388-b972-7542-addc-47bcbae0ed88';
+  const forkSid = '01a2b399-b972-7542-addc-47bcbae0ed99';
+  const parentJsonl = [
+    JSON.stringify({
+      type: 'session_meta',
+      payload: { id: parentSid, originator: 'codex_cli_rs' },
+    }),
+    JSON.stringify({
+      type: 'turn_context',
+      payload: { turn_id: '01a2b100-0000-7000-8000-000000000001' },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        id: 'msg_p1',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Audit template repo' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        id: 'fc_spawn_1',
+        call_id: 'call_spawn_1',
+        name: 'spawn_agent',
+        arguments: JSON.stringify({ task_name: 'l2_scope_review', message: 'Check L2 scope' }),
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'function_call_output',
+        id: 'fco_spawn_1',
+        call_id: 'call_spawn_1',
+        output: JSON.stringify({ task_name: '/root/l2_scope_review' }),
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        id: 'fc_spawn_2',
+        call_id: 'call_spawn_2',
+        name: 'spawn_agent',
+        arguments: JSON.stringify({ message: 'Personal helper' }),
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'function_call_output',
+        id: 'fco_spawn_2',
+        call_id: 'call_spawn_2',
+        output: JSON.stringify({ agent_id: unmatchedChildSid }),
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        id: 'fc_shell_stripped',
+        call_id: 'call_shell_1',
+        name: 'exec_command',
+        arguments: JSON.stringify({ command: 'ls', workdir: '/w/template' }),
+      },
+    }),
+  ].join('\n');
+
+  const childJsonl = [
+    JSON.stringify({
+      type: 'session_meta',
+      payload: {
+        id: childSid,
+        parent_thread_id: parentSid,
+        forked_from_id: parentSid,
+        agent_nickname: 'Copernicus',
+        agent_path: '/root/l2_scope_review',
+        source: {
+          subagent: {
+            thread_spawn: {
+              parent_thread_id: parentSid,
+              depth: 1,
+              agent_path: '/root/l2_scope_review',
+              agent_nickname: 'Copernicus',
+            },
+          },
+        },
+      },
+    }),
+    parentJsonl,
+    JSON.stringify({
+      type: 'turn_context',
+      payload: { turn_id: '01a2b368-0000-7000-8000-000000000002' },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        id: 'msg_c1',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'L2 scope checked.' }],
+      },
+    }),
+  ].join('\n');
+
+  const unmatchedChildJsonl = [
+    JSON.stringify({
+      type: 'session_meta',
+      payload: {
+        id: unmatchedChildSid,
+        parent_thread_id: parentSid,
+        source: { subagent: { thread_spawn: { parent_thread_id: parentSid, depth: 1 } } },
+      },
+    }),
+    parentJsonl,
+    JSON.stringify({
+      type: 'turn_context',
+      payload: { turn_id: '01a2b389-0000-7000-8000-000000000002' },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        id: 'msg_c2',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Checked via sessionId spawn event.' }],
+      },
+    }),
+  ].join('\n');
+
+  const forkJsonl = [
+    JSON.stringify({
+      type: 'session_meta',
+      payload: { id: forkSid, forked_from_id: parentSid, originator: 'codex_cli_rs' },
+    }),
+    parentJsonl,
+    JSON.stringify({
+      type: 'turn_context',
+      payload: { turn_id: '01a2b3aa-0000-7000-8000-000000000003' },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        id: 'msg_f1',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Continue fork' }],
+      },
+    }),
+  ].join('\n');
+
+  const parentSnap = importTranscript(parentJsonl, { source: 'codex', sourceId });
+  const childSnap = importTranscript(childJsonl, { source: 'codex', sourceId });
+  const unmatchedChildSnap = importTranscript(unmatchedChildJsonl, { source: 'codex', sourceId });
+  const forkSnap = importTranscript(forkJsonl, { source: 'codex', sourceId });
+
+  expect(childSnap.lineage).toMatchObject({
+    kind: 'subagent',
+    parentSessionId: parentSid,
+    toolUseId: 'call_spawn_1',
+    parentEntryId: 'fc_spawn_1:call',
+  });
+  // Unmatched subagent must NOT blindly grab an earlier unrelated spawn call.
+  expect(unmatchedChildSnap.lineage?.toolUseId).toBeUndefined();
+  expect(unmatchedChildSnap.lineage?.parentEntryId).toBeUndefined();
+  // Fork skips the trailing stripped exec_command call and anchors on the last surviving entry.
+  expect(forkSnap.lineage).toMatchObject({
+    kind: 'fork',
+    parentSessionId: parentSid,
+    parentEntryId: 'fc_spawn_2:call',
+  });
+
+  const { store, archive } = await setup();
+  const { id: parentId } = await store.capture(parentSnap, { cwd: '/w/template' });
+  const { id: childId } = await store.capture(childSnap, { cwd: '/w/template' });
+  const { id: unmatchedChildId } = await store.capture(unmatchedChildSnap, { cwd: '/w/template' });
+  const { id: forkId } = await store.capture(forkSnap, { cwd: '/w/template' });
+  await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 2, organizations: ['inixiative'] }])]).model,
+    parentId,
+  );
+  const childResult = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 0, organizations: ['inixiative'] }])]).model,
+    childId,
+  );
+  expect(childResult.status).toBe('valid');
+  expect(childResult.parts?.[0]?.organizations).toEqual(['inixiative']);
+
+  // Unmatched subagent resolves via parent's authoritative spawnEventSessionId AND passes sensitivityChecked.
+  const unmatchedResult = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 0, organizations: ['inixiative'] }])]).model,
+    unmatchedChildId,
+  );
+  expect(unmatchedResult.status).toBe('valid');
+  expect(unmatchedResult.parts?.[0]?.organizations).toEqual(['inixiative']);
+  const unmatchedPartRow = await store.db.archive.findFirstOrThrow({
+    where: { partOf: unmatchedChildId },
+  });
+  expect(await store.sensitivityChecked(unmatchedPartRow.id, 'inixiative')).toBe(true);
+
+  // Fork resolves against parent and validates cleanly (not held for stripped exec_command).
+  const forkResult = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 0, organizations: ['inixiative'] }])]).model,
+    forkId,
+  );
+  expect(forkResult.status).toBe('valid');
+  expect(forkResult.parts?.[0]?.organizations).toEqual(['inixiative']);
+});
+
+test('headless Foundry session without cwd resolves startProjectId from its mapped projectId', async () => {
+  const { store, archive } = await setup({
+    config: {
+      ...routing,
+      organizations: [
+        { id: 'inixiative', projects: ['inixiative', 'template', 'json-rules', 'proj_foundry_1'] },
+        { id: 'westwind', projects: ['warehouse'], roster: ['Dana', 'Priya'] },
+      ],
+    },
+  });
+  const headless = {
+    ...session('foundry-no-cwd', [
+      { kind: 'user', text: 'Review release train PR' },
+      { kind: 'assistant', text: 'Checked PR.' },
+    ]),
+    source: 'foundry' as const,
+    projectId: 'proj_foundry_1',
+  };
+  const { id } = await store.capture(headless);
+  const res = await planSession(
+    archive,
+    scripted([plan([{ from: 0, to: 1, organizations: ['inixiative'] }])]).model,
+    id,
+  );
+  expect(res.status).toBe('valid');
+  expect(res.parts?.[0]?.organizations).toEqual(['inixiative']);
 });

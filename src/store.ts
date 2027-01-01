@@ -19,9 +19,10 @@ import {
   projectMapSchema,
   type SessionEvidence,
   sessionEvidence,
+  sessionStartProjectId,
 } from './evidence';
 import { droppableRun, exemptRun, identityRunTags, RUN_TAGS } from './exemption';
-import { quotedOrigins } from './import';
+import { isHarnessInstructionEntry, quotedOrigins } from './import';
 import {
   type ArchiveChunk,
   type ArchiveSnapshot,
@@ -134,11 +135,33 @@ const routeDecisions = (edits: { tag: string; added: boolean }[]) =>
     .map((e) => e.tag)
     .sort();
 
-const bySpawn = (list: ArchiveSnapshot['entries'], lineage?: ArchiveSnapshot['lineage']) =>
-  lineage &&
-  list.find(
+const spawnEventSessionId = (entry: ArchiveSnapshot['entries'][number]) => {
+  if (entry.kind !== 'event' || !entry.text.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(entry.text) as { spawned?: unknown; sessionId?: unknown };
+    return typeof parsed?.spawned === 'string' && typeof parsed.sessionId === 'string'
+      ? parsed.sessionId
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const bySpawn = (
+  list: ArchiveSnapshot['entries'],
+  lineage?: ArchiveSnapshot['lineage'],
+  childSessionId?: string,
+) => {
+  if (!lineage) return undefined;
+  // Exact child sessionId on a kept spawn event is authoritative over copied-history hints.
+  if (childSessionId) {
+    const exact = list.find((e) => spawnEventSessionId(e) === childSessionId);
+    if (exact) return exact.id;
+  }
+  return list.find(
     (e) => (lineage.toolUseId && e.callId === lineage.toolUseId) || e.id === lineage.parentEntryId,
   )?.id;
+};
 
 /** A compacted revision is refused by name; one that never was is absent. */
 const noRevision = (kept: number, revision?: number): undefined => {
@@ -2111,10 +2134,11 @@ export class ArchiveStore {
     const governing = session.plan;
     const decided = routeDecisions(row.tagEdits);
     const stored = row.routingPlan?.rebuild as
-      | { key?: string; plan?: unknown; edited?: boolean }
+      | { key?: string; plan?: unknown; edited?: boolean; expanded?: boolean }
       | null
       | undefined;
     const edited = stored?.edited === true;
+    const expanded = stored?.expanded === true;
     const recharter = Boolean(
       governing &&
         key &&
@@ -2127,17 +2151,9 @@ export class ArchiveStore {
       !edited &&
       recharter &&
       JSON.stringify(row.routingPlan?.overrides ?? []) !== JSON.stringify(decided);
-    const rebuilding = edited || (recharter && !deferred);
-    const plan = rebuilding
-      ? stored?.key === key && stored?.plan
-        ? storedPlanSchema.parse(stored.plan)
-        : undefined
-      : governing;
     const entries = snapshot.entries;
     const map = await this.projectMap();
     const evidence = (row.evidence ?? null) as SessionEvidence | null;
-    const at = plan ? entries.findIndex((e) => e.id === plan.throughEntryId) : -1;
-    const from = at + 1;
     const overrideTags = decided;
     const known = new Set(routing.organizations.map((o) => o.id));
     const overrides = {
@@ -2155,15 +2171,21 @@ export class ArchiveStore {
           { summary: { path: ['lineage', 'parentSessionId'], equals: snapshot.sessionId } },
         ],
       },
-      select: { summary: true, evidence: true },
+      select: { projectId: true, summary: true, evidence: true },
     });
     const children = childRows.map((child) => {
       const summary = child.summary as Summary;
       const childEvidence = (child.evidence ?? null) as SessionEvidence | null;
-      const spawnEntryId = bySpawn(entries, summary.lineage);
+      const spawnEntryId = bySpawn(entries, summary.lineage, summary.sessionId);
       return {
         spawnEntryId,
-        organizations: evidencedOrganizations(childEvidence, routing, map),
+        organizations: evidencedOrganizations(
+          childEvidence,
+          routing,
+          map,
+          undefined,
+          child.projectId ?? undefined,
+        ),
         evidence: evidenceByOrganization(childEvidence, routing, map),
         description: (summary.lineage?.description ?? summary.session?.task ?? summary.title).slice(
           0,
@@ -2182,7 +2204,7 @@ export class ArchiveStore {
       if (!parentSession) parentIssue = 'its parent session is not in this Archive';
       else if (!parentSession.plan) parentIssue = 'its parent session has no valid plan yet';
       else {
-        const spawn = bySpawn(parentSession.snapshot.entries, lineage);
+        const spawn = bySpawn(parentSession.snapshot.entries, lineage, snapshot.sessionId);
         // Without the spawn, the parent's reach is unknown: never the whole of it.
         if (!spawn) parentIssue = 'its spawn entry is not found in its parent session';
         else {
@@ -2191,6 +2213,36 @@ export class ArchiveStore {
         }
       }
     }
+    // If a subagent was previously narrowed to personal when its parent had narrower reach, and
+    // the parent now reaches an evidenced organization this plan doesn't cover, rebuild from E0 so
+    // the child can recover (sticky sensitive/held decisions still carry over).
+    const parentExpanded = Boolean(
+      !deferred &&
+        governing &&
+        !overrides.personal &&
+        !alwaysPersonal(snapshot) &&
+        (expanded || row.routingPlan?.due === 'related') &&
+        parentReach?.size &&
+        (() => {
+          const currentReach = planReach(governing, entries);
+          const evidenced = evidencedOrganizations(
+            evidence,
+            routing,
+            map,
+            undefined,
+            snapshot.projectId,
+          );
+          return [...parentReach].some((org) => !currentReach.has(org) && evidenced.has(org));
+        })(),
+    );
+    const rebuilding = edited || parentExpanded || (recharter && !deferred);
+    const plan = rebuilding
+      ? stored?.key === key && stored?.plan
+        ? storedPlanSchema.parse(stored.plan)
+        : undefined
+      : governing;
+    const at = plan ? entries.findIndex((e) => e.id === plan.throughEntryId) : -1;
+    const from = at + 1;
     const root =
       lineage?.kind === 'part'
         ? snapshot.sessionId
@@ -2242,6 +2294,7 @@ export class ArchiveStore {
       parent,
       governing,
       edited,
+      expanded: parentExpanded,
       rebuilding,
       deferred,
       parentArchiveId:
@@ -2274,6 +2327,14 @@ export class ArchiveStore {
         ? evidenceByOrganization(evidence, routing, map, new Set([entry.id]))
         : undefined;
       const foreign = context.foreignLabel.get(entry.id);
+      if (isHarnessInstructionEntry(entry))
+        return {
+          index,
+          id: entry.id,
+          kind: entry.kind,
+          text: '[harness instructions omitted]',
+          ...(own && Object.keys(own).length ? { evidence: own } : {}),
+        };
       return {
         index,
         id: entry.id,
@@ -2305,7 +2366,7 @@ export class ArchiveStore {
       }
     }
     const last = plan?.parts.at(-1);
-    const startProject = evidence?.startProjectId;
+    const startProject = sessionStartProjectId(evidence, snapshot.projectId);
     return {
       archiveId,
       ...(context.personalScope ? { personalScope: context.personalScope } : {}),
@@ -2446,8 +2507,17 @@ export class ArchiveStore {
           // A re-plan under a new charter that holds stops there; the plan it was replacing stands.
           // One whose call failed was not judged: it stays as it was, to go on at the next try.
           ...(failedCall && (rebuilding || deferred)
-            ? { key: before!.key }
-            : { rebuild: context.edited ? { edited: true } : Prisma.DbNull }),
+            ? {
+                key: before!.key,
+                ...(context.expanded && !before?.rebuild
+                  ? { rebuild: { expanded: true } as Prisma.InputJsonValue }
+                  : {}),
+              }
+            : {
+                rebuild: context.edited
+                  ? ({ edited: true } as Prisma.InputJsonValue)
+                  : Prisma.DbNull,
+              }),
           // Nor was a person's decision applied: the next try still has to.
           ...(failedCall ? { overrides: before?.overrides ?? [] } : {}),
         };
@@ -2469,6 +2539,7 @@ export class ArchiveStore {
     const holds = await this.heldBy(body.archiveId, routing);
     if (context.parentIssue) return { ...(await hold([context.parentIssue])), holds };
     if (!body.proposal) return { ...(await hold([body.failure ?? 'no plan'])), holds };
+    const instructionEntryIds = new Set(entries.filter(isHarnessInstructionEntry).map((e) => e.id));
     const result = validatePlan(body.proposal, {
       entries,
       routing,
@@ -2478,13 +2549,14 @@ export class ArchiveStore {
         : {}),
       ...(context.map ? { map: context.map } : {}),
       evidence: context.evidence,
+      ...(snapshot.projectId ? { projectId: snapshot.projectId } : {}),
       ...(prior ? { prior } : {}),
       from: context.from,
       through: body.through,
       clipped: new Set(
         entries
           .slice(context.from, body.through + 1)
-          .filter((e) => e.text.length > ROUTE_WINDOW_CHARS)
+          .filter((e) => !instructionEntryIds.has(e.id) && e.text.length > ROUTE_WINDOW_CHARS)
           .map((e) => e.id),
       ),
       overrides: context.overrides,
@@ -2528,6 +2600,7 @@ export class ArchiveStore {
               key: body.key,
               plan: result.plan,
               ...(context.edited ? { edited: true } : {}),
+              ...(context.expanded ? { expanded: true } : {}),
             } as Prisma.InputJsonValue,
             due: 'charter',
             // This window was answered: a later failure is the first in a row again.
@@ -2960,7 +3033,7 @@ export class ArchiveStore {
       const parent = await this.checkedPlan(id);
       if (!parent) return false;
       const entries = (await this.plannedSession(id))?.snapshot.entries;
-      const spawn = entries && bySpawn(entries, lineage);
+      const spawn = entries && bySpawn(entries, lineage, session.summary.sessionId);
       if (!spawn) return false;
       const reach = planReach(parent.plan, entries, spawn);
       if (destination ? !reach.has(destination) : !row.routedTo.some((o) => reach.has(o)))

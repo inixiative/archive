@@ -391,3 +391,41 @@ test('references cut by the 100 cap are counted in coverage', () => {
     '31 references linked from tool activity beyond 100 were not recorded',
   );
 });
+
+test('spawn_agent strip preserves task_name and child sessionId from its matching tool result', () => {
+  const snapshot = archiveSnapshotSchema.parse({
+    ...capturedBefore(),
+    source: 'codex',
+    entries: [
+      {
+        id: 'fc_1:call',
+        kind: 'tool-call',
+        text: JSON.stringify({
+          name: 'spawn_agent',
+          arguments: JSON.stringify({ task_name: 'l2_scope_review', message: 'Check L2' }),
+        }),
+        timestamp: 1,
+        sourceRef: 'line:1',
+        callId: 'call_1',
+      },
+      {
+        id: 'fco_1:result',
+        kind: 'tool-result',
+        text: JSON.stringify({
+          agent_id: '01a2b367-b972-7542-addc-47bcbae0ed36',
+          task_name: '/root/l2_scope_review',
+        }),
+        timestamp: 2,
+        sourceRef: 'line:2',
+        callId: 'call_1',
+      },
+    ],
+  });
+  const stripped = withoutToolActivity(snapshot).snapshot.entries;
+  expect(stripped).toHaveLength(1);
+  expect(JSON.parse(stripped[0]!.text)).toEqual({
+    spawned: 'spawn_agent',
+    description: 'l2_scope_review',
+    sessionId: '01a2b367-b972-7542-addc-47bcbae0ed36',
+  });
+});
