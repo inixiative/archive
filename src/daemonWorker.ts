@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
-import { resolve } from 'node:path';
-import { createNpmReleaseSource, drainActiveWork, runUnitSupervisor } from '@inixiative/daemon';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { releaseDirectory, runUnitSupervisor } from '@inixiative/daemon';
 import { defaultHome } from './agents';
 import { runCli } from './cli';
-import { archivePackageInfo } from './daemon';
-import { upgradeLocalComposeServer } from './update';
+import { archivePackageInfo, createArchiveReleaseSource } from './daemon';
+import { reapplyLocalComposeServer, upgradeLocalComposeServer } from './update';
 
 const args = process.argv.slice(2);
 const mode = args[0] === 'route' ? 'route' : 'collect';
@@ -13,13 +14,7 @@ const home = resolve(
   (homeFlagIdx >= 0 && args[homeFlagIdx + 1]) || process.env.ARCHIVE_HOME || defaultHome(),
 );
 const pkg = archivePackageInfo();
-
-const source = createNpmReleaseSource({
-  packageName: '@inixiative/archive',
-  versionFeed: 'config',
-  ...(pkg ? { installedFallback: { id: pkg.version, dir: pkg.dir } } : {}),
-});
-
+const source = createArchiveReleaseSource();
 const extraFlags = args.slice(1);
 const cliArgs = [mode, '--watch', ...extraFlags];
 
@@ -29,28 +24,57 @@ await runUnitSupervisor({
   isPrimaryUnit: mode === 'collect',
   source,
   readyAfterMs: 5_000,
-  // Server-first migration-guarded Docker upgrade runs before staging the candidate CLI release.
-  ...(mode === 'collect'
+  // Reconcile any server-behind-CLI skew on collect boot (e.g. if Docker Desktop was off earlier).
+  ...(mode === 'collect' && pkg
     ? {
-        applyUpdate: async ({ target, current, build }) => {
-          await upgradeLocalComposeServer({
-            home,
-            targetVersion: target,
-            currentVersion: current ?? pkg?.version ?? '0.0.0',
-          });
-          await build();
+        beforeBoot: async () => {
+          try {
+            await upgradeLocalComposeServer({
+              home,
+              targetVersion: pkg.version,
+              currentVersion: pkg.version,
+            });
+          } catch (error) {
+            console.error(
+              `[archive-daemon:collect] server reconcile notice: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         },
       }
     : {}),
+  // Run server-first migration-guarded Docker upgrade in BOTH collect and route modes so even a
+  // held route unit never stages a newer CLI without upgrading the local server first.
+  applyUpdate: async ({ target, current, build }) => {
+    const serverResult = await upgradeLocalComposeServer({
+      home,
+      targetVersion: target,
+      currentVersion: current ?? pkg?.version ?? '0.0.0',
+    });
+    await build();
+    if (serverResult.updated) {
+      const stagedCliPath = join(
+        releaseDirectory('archive', target),
+        'node_modules',
+        '@inixiative',
+        'archive',
+        'src',
+        'cli.ts',
+      );
+      if (existsSync(stagedCliPath)) {
+        reapplyLocalComposeServer({ home, targetVersion: target, cliPath: stagedCliPath });
+      }
+    }
+  },
   startUnit: async () => {
     const state = { activeCycle: 0, draining: false };
 
-    void runCli(cliArgs, {
+    const cliPromise = runCli(cliArgs, {
       onCycleChange: (active) => {
         state.activeCycle = active ? 1 : 0;
       },
       isDraining: () => state.draining,
-    }).catch((error) => {
+    });
+    cliPromise.catch((error) => {
       console.error(
         `[archive-daemon:${mode}] fatal: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -61,12 +85,8 @@ await runUnitSupervisor({
       activeWorkCount: () => state.activeCycle,
       offerRestart: async (offer) => {
         state.draining = true;
-        await drainActiveWork(
-          () => state.activeCycle,
-          offer.timeoutMs,
-          500,
-          (msg) => console.log(`[archive-daemon:${mode}] ${msg}`),
-        );
+        // Wait for runCli's watchLoop AND its onFinally cleanup (e.g. model.close()) to finish.
+        await Promise.race([cliPromise.catch(() => {}), Bun.sleep(offer.timeoutMs)]);
         await offer.restart();
       },
     };

@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { fetchActiveReleaseEntry } from '@inixiative/daemon';
+import { fetchActiveReleaseEntry, fetchReleaseState, isSemver } from '@inixiative/daemon';
 import {
   agentStatus,
   collectionGroups,
@@ -62,7 +62,7 @@ import {
   SetupError,
   setupArchive,
 } from './setup';
-import { runUpdate, waitWatchInterval } from './update';
+import { isGlobalBunInstall, runUpdate, waitWatchInterval } from './update';
 
 /** Applies pending schema migrations to the archive database. */
 export function migrate(databaseUrl: string) {
@@ -586,7 +586,7 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
     } else if (action === 'updater') {
       const { updater: _, ...rest } = base;
       const off = positionals[2] === 'off';
-      await setArchiveAutoUpdate(!off).catch(() => {});
+      await setArchiveAutoUpdate(!off);
       output(writeAgents(file, off ? rest : { ...rest, updater: {} }));
     } else if (action === 'server') {
       if (!v.url) throw new Error('agents server requires --url');
@@ -595,8 +595,7 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
       if (!current) throw new Error('No agents.json; declare agents first');
       output(await installArchiveDaemon(current, { home }));
     } else if (action === 'uninstall') {
-      await uninstallArchiveDaemon();
-      output({ removed: ['archive'] });
+      output(await uninstallArchiveDaemon());
     } else if (action === 'status') output(agentStatus(current, { home }));
     else throw new Error('Unknown agents command; use --help');
     return;
@@ -1000,14 +999,23 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
 
 if (import.meta.main) {
   if (process.env.ARCHIVE_DELEGATED !== '1' && !process.env.INIXIATIVE_DAEMON_RELEASE_DIR) {
-    const activeEntry = fetchActiveReleaseEntry('archive', 'src/cli.ts');
     const currentEntry = resolve(fileURLToPath(import.meta.url));
-    if (activeEntry && resolve(activeEntry) !== currentEntry) {
-      const delegated = spawnSync(process.execPath, [activeEntry, ...process.argv.slice(2)], {
-        stdio: 'inherit',
-        env: { ...process.env, ARCHIVE_DELEGATED: '1' },
-      });
-      process.exit(delegated.status ?? 1);
+    // Only delegate global Bun installs to a strictly newer daemon-managed stable release so
+    // local checkouts, worktrees, and newer manual global installs never run older code.
+    if (isGlobalBunInstall(currentEntry)) {
+      const stable = (await fetchReleaseState('archive')).stable;
+      const currentVersion = readPackageVersion();
+      const activeEntry =
+        stable && isSemver(stable) && Bun.semver.order(stable, currentVersion) > 0
+          ? fetchActiveReleaseEntry('archive', 'src/cli.ts')
+          : null;
+      if (activeEntry && resolve(activeEntry) !== currentEntry) {
+        const delegated = spawnSync(process.execPath, [activeEntry, ...process.argv.slice(2)], {
+          stdio: 'inherit',
+          env: { ...process.env, ARCHIVE_DELEGATED: '1' },
+        });
+        process.exit(delegated.status ?? 1);
+      }
     }
   }
   runCli().catch((error) => {

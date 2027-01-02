@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OsServiceManager, OsUnitSpec } from '@inixiative/daemon';
 import { fetchDaemonStatus } from '@inixiative/daemon';
+import { type AgentRunner, ROUTER_WAKE_LIMIT } from '../src/agents';
 import {
   ARCHIVE_COLLECT_LABEL,
   ARCHIVE_LEGACY_LABELS,
@@ -12,6 +13,7 @@ import {
   setArchiveAutoUpdate,
   uninstallArchiveDaemon,
 } from '../src/daemon';
+import { upgradeLocalComposeServer } from '../src/update';
 
 const dirs: string[] = [];
 const makeTemp = (prefix = 'archive-daemon-test-') => {
@@ -48,16 +50,19 @@ const makeMemoryManager = (): OsServiceManager & {
 };
 
 describe('Archive @inixiative/daemon adoption', () => {
-  test('installs collect + optional route units, retires legacy updater unit, and supports autoUpdate toggles', async () => {
+  test('preserves route wake limit and claude-bin, honors config.updater opt-out, and unloads legacy units even without a manifest', async () => {
     const daemonHomeDir = makeTemp('daemon-');
     const archiveHome = makeTemp('archive-');
     const osManager = makeMemoryManager();
+    const daemonOptions = { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' };
 
+    // Install with router: {} (defaults) and updater: {} (enabled).
     const reg = await installArchiveDaemon(
-      { collectors: [], router: { concurrency: 3, limit: 25 } },
+      { collectors: [], router: {}, updater: {} },
       {
         home: archiveHome,
-        daemonOptions: { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' },
+        claudeBin: '/opt/custom/claude',
+        daemonOptions,
       },
     );
     expect(reg.enabled).toBe(true);
@@ -66,29 +71,135 @@ describe('Archive @inixiative/daemon adoption', () => {
     for (const legacy of ARCHIVE_LEGACY_LABELS) {
       expect(osManager.unloaded).toContain(legacy);
     }
-    expect(osManager.loaded.get(ARCHIVE_ROUTE_LABEL)?.programArguments).toContain('--concurrency');
 
-    // Turning router off unloads the route unit cleanly.
+    // Route unit inherits ROUTER_WAKE_LIMIT and --claude-bin from agentUnits.
+    const routeUnit = reg.manifest.units.find((u) => u.id === 'route');
+    expect(routeUnit?.args).toContain('--claude-bin');
+    expect(routeUnit?.args).toContain('/opt/custom/claude');
+    expect(routeUnit?.args).toContain('--limit');
+    expect(routeUnit?.args).toContain(String(ROUTER_WAKE_LIMIT));
+
+    const [statusOn] = await fetchDaemonStatus('archive', { daemonHomeDir, osManager });
+    expect(statusOn?.autoUpdate).toBe('apply');
+
+    // Installing without `updater` preserves autoUpdate opt-out ('off').
     await installArchiveDaemon(
       { collectors: [] },
       {
         home: archiveHome,
-        daemonOptions: { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' },
+        daemonOptions,
       },
     );
-    expect(osManager.loaded.has(ARCHIVE_COLLECT_LABEL)).toBe(true);
     expect(osManager.loaded.has(ARCHIVE_ROUTE_LABEL)).toBe(false);
-
-    // Toggling autoUpdate writes config.json scoped to archive.
-    await setArchiveAutoUpdate(false, { daemonHomeDir, osManager });
     const [statusOff] = await fetchDaemonStatus('archive', { daemonHomeDir, osManager });
     expect(statusOff?.autoUpdate).toBe('off');
 
+    // Explicit toggle flips it back on cleanly.
     await setArchiveAutoUpdate(true, { daemonHomeDir, osManager });
-    const [statusOn] = await fetchDaemonStatus('archive', { daemonHomeDir, osManager });
-    expect(statusOn?.autoUpdate).toBe('apply');
+    const [statusBackOn] = await fetchDaemonStatus('archive', { daemonHomeDir, osManager });
+    expect(statusBackOn?.autoUpdate).toBe('apply');
 
-    await uninstallArchiveDaemon({ daemonHomeDir, osManager });
+    // Uninstalling removes both daemon units and reports them.
+    const uninstalled = await uninstallArchiveDaemon({ daemonHomeDir, osManager });
+    expect(uninstalled.removed).toContain(ARCHIVE_COLLECT_LABEL);
     expect(osManager.loaded.has(ARCHIVE_COLLECT_LABEL)).toBe(false);
+
+    // Pre-daemon machine with legacy collect/route/update loaded and NO manifest still unloads all of them.
+    const legacyManager = makeMemoryManager();
+    for (const label of [ARCHIVE_COLLECT_LABEL, ARCHIVE_ROUTE_LABEL, ARCHIVE_LEGACY_LABELS[0]]) {
+      legacyManager.loaded.set(label, {
+        label,
+        description: label,
+        programArguments: ['/bun', 'cli.ts'],
+        workingDirectory: archiveHome,
+        stdoutPath: '/tmp/out',
+        stderrPath: '/tmp/err',
+        priority: 'background',
+        throttleSeconds: 30,
+        env: {},
+      });
+    }
+    const legacyRemoved = await uninstallArchiveDaemon({
+      daemonHomeDir: makeTemp('empty-daemon-'),
+      osManager: legacyManager,
+    });
+    expect(legacyRemoved.removed).toEqual(
+      expect.arrayContaining([
+        ARCHIVE_COLLECT_LABEL,
+        ARCHIVE_ROUTE_LABEL,
+        ARCHIVE_LEGACY_LABELS[0],
+      ]),
+    );
+    expect(legacyManager.loaded.size).toBe(0);
+  });
+
+  test('upgradeLocalComposeServer honors update.failed bounce-loop guard and refuses rollback past forward migrations', async () => {
+    const archiveHome = makeTemp('archive-upgrade-');
+    writeFileSync(join(archiveHome, 'update.failed'), '0.41.0\n');
+
+    await expect(
+      upgradeLocalComposeServer({
+        home: archiveHome,
+        targetVersion: '0.41.0',
+        currentVersion: '0.40.0',
+        run: () => ({ code: 0, stdout: '', stderr: '' }),
+      }),
+    ).rejects.toThrow('failed on a previous server upgrade attempt');
+
+    // Forward migration guard: container stops unhealthy after migration count increases -> no rollback.
+    rmSync(join(archiveHome, 'update.failed'));
+    let migrationCalls = 0;
+    let inspectCalls = 0;
+    const calledArgs: string[][] = [];
+    const fakeRun: AgentRunner = (args) => {
+      calledArgs.push(args);
+      if (args.includes('ps')) {
+        inspectCalls++;
+        if (inspectCalls === 1) {
+          // Pre-upgrade: running healthy 0.39.0
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              Service: 'archive',
+              Image: 'ghcr.io/inixiative/archive:0.39.0',
+              State: 'running',
+              Health: 'healthy',
+            }),
+            stderr: '',
+          };
+        }
+        // Post-upgrade: exited unhealthy on 0.41.0
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            Service: 'archive',
+            Image: 'ghcr.io/inixiative/archive:0.41.0',
+            State: 'exited',
+            Health: 'unhealthy',
+          }),
+          stderr: '',
+        };
+      }
+      if (args.includes('psql')) {
+        migrationCalls++;
+        // Migration count advanced from 5 -> 6!
+        return { code: 0, stdout: migrationCalls === 1 ? '5\n' : '6\n', stderr: '' };
+      }
+      if (args.includes('up')) {
+        return { code: 1, stdout: '', stderr: 'boom' };
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    };
+
+    await expect(
+      upgradeLocalComposeServer({
+        home: archiveHome,
+        targetVersion: '0.41.0',
+        currentVersion: '0.40.0',
+        run: fakeRun,
+      }),
+    ).rejects.toThrow('not rolling back to 0.39.0');
+    // Only one `up` call (no rollback `up` after forward migration).
+    expect(calledArgs.filter((a) => a.includes('up'))).toHaveLength(1);
   });
 });
