@@ -178,7 +178,9 @@ export function partSnapshot(
   const span = range.indexOf(part.lastEntryId) - range.indexOf(part.firstEntryId) + 1;
   const original = new Map(source.entries.map((e) => [e.id, e.text]));
   const redacted = entries.filter((entry) => entry.text !== original.get(entry.id)).length;
-  const first = entries.find((e) => e.kind === 'user' || e.kind === 'event');
+  const first = entries.find(
+    (e) => e.kind === 'user' || (e.kind === 'event' && !e.id.endsWith(':hook')),
+  );
   const root =
     source.lineage?.rootSessionId ??
     (source.lineage?.kind === 'part' ? undefined : source.lineage?.parentSessionId) ??

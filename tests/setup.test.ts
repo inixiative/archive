@@ -312,6 +312,7 @@ test('setupArchive runs end-to-end happy path and is idempotent on re-run', asyn
         },
       ],
       router: {},
+      updater: {},
     });
     expect(installedConfigs).toHaveLength(1);
 

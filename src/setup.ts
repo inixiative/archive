@@ -576,6 +576,7 @@ function wireProjectAgents(options: {
     ...(agents ?? { collectors: [] }),
     ...(nonDefaultServer ? { server: nonDefaultServer } : {}),
     router: agents?.router ?? {},
+    updater: agents?.updater ?? {},
   };
   const savedAgents = writeAgents(options.agentsFile, nextAgents);
 
