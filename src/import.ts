@@ -55,6 +55,15 @@ export function claudeSessionId(
   const agentId = text(row.agentId) ?? fileAgentId;
   return agentId && (row.isSidechain || fileAgentId) ? `${sessionId}/agent-${agentId}` : sessionId;
 }
+const CHORUS_HOOK_HEADER = /^\s*\[Chorus (?:Wardens|Guard)\]\s*(?:\n|$)/;
+
+function chorusHookBlocks(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  return content.filter(
+    (item): item is string => typeof item === 'string' && CHORUS_HOOK_HEADER.test(item),
+  );
+}
+
 /** A queued prompt's words. One sent with an image is stored as blocks. */
 function queuedPromptText(prompt: unknown) {
   if (!Array.isArray(prompt)) return typeof prompt === 'string' ? prompt : undefined;
@@ -701,6 +710,25 @@ export function importTranscriptLines(
             }),
             MUSE_SPAWN_SUFFIX,
           );
+      }
+    } else if (
+      row.type === 'attachment' &&
+      row.attachment?.type === 'hook_additional_context' &&
+      !row.isSidechain &&
+      !row.isCompactSummary
+    ) {
+      const content = chorusHookBlocks(row.attachment.content);
+      if (content.length > 0) {
+        add(
+          'event',
+          JSON.stringify({
+            hookEvent: text(row.attachment.hookEvent),
+            hookName: text(row.attachment.hookName),
+            toolUseID: text(row.attachment.toolUseID),
+            content,
+          }),
+          'hook',
+        );
       }
     } else if (['user', 'assistant'].includes(row.type) && row.message) {
       const blocks = row.message.content;
