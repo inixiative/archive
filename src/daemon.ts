@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
@@ -6,9 +7,12 @@ import {
   createNpmReleaseSource,
   createOsServiceManager,
   type DaemonOptions,
+  fetchDaemonConfig,
   isSemver,
+  launchdPlistPath,
+  launchdTarget,
   registerService,
-  serviceManifestPath,
+  systemdUnitPath,
   type UnitManifestInput,
   unregisterService,
 } from '@inixiative/daemon';
@@ -80,7 +84,40 @@ export interface InstallArchiveDaemonOptions {
   readonly home?: string;
   readonly claudeBin?: string;
   readonly daemonOptions?: DaemonOptions;
+  /**
+   * When invoked from inside the legacy `com.inixiative.archive.update` unit itself, remove its
+   * unit file and issue a detached non-blocking unload as the final step so launchd's SIGTERM
+   * timeout never kills the migration mid-registration.
+   */
+  readonly selfUnloadLegacyUpdater?: boolean;
 }
+
+const LEGACY_UPDATER_LABEL = 'com.inixiative.archive.update';
+
+const legacyUnitFilePath = (label: string): string | null => {
+  if (process.platform === 'darwin') return launchdPlistPath(label);
+  if (process.platform === 'linux') return systemdUnitPath(label);
+  return null;
+};
+
+const detachSelfUnloadLegacyUpdater = (): void => {
+  const unitFile = legacyUnitFilePath(LEGACY_UPDATER_LABEL);
+  if (unitFile) rmSync(unitFile, { force: true });
+  const cmd =
+    process.platform === 'darwin'
+      ? ['launchctl', 'bootout', launchdTarget(LEGACY_UPDATER_LABEL)]
+      : process.platform === 'linux'
+        ? ['systemctl', '--user', 'disable', '--now', `${LEGACY_UPDATER_LABEL}.service`]
+        : null;
+  if (!cmd) return;
+  try {
+    const child = spawn(cmd[0]!, cmd.slice(1), { stdio: 'ignore', detached: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // Non-fatal: the unit file is already removed so it will not respawn on next login.
+  }
+};
 
 /**
  * Registers Archive's background workers (`collect` + optional `route`) under `@inixiative/daemon`
@@ -133,17 +170,11 @@ export const installArchiveDaemon = async (
     };
   });
 
-  // Retire legacy separate updater/sync/local units (and stale route unit if router turned off).
-  if (!options.daemonOptions?.skipOsUnits) {
-    const manager = options.daemonOptions?.osManager ?? createOsServiceManager();
-    for (const label of ARCHIVE_LEGACY_LABELS) {
-      await manager.unloadUnit(label, true).catch(() => {});
-    }
-    if (!config.router) {
-      await manager.unloadUnit(ARCHIVE_ROUTE_LABEL, true).catch(() => {});
-    }
-  }
+  const existingAutoUpdate = (await fetchDaemonConfig(options.daemonOptions).catch(() => null))
+    ?.services.archive?.autoUpdate;
 
+  // Register and load the new daemon units FIRST so migrating from inside the legacy updater unit
+  // never leaves the machine without collectors or coordinator if launchd interrupts retirement.
   const registration = await registerService(
     {
       id: 'archive',
@@ -159,12 +190,34 @@ export const installArchiveDaemon = async (
     options.daemonOptions,
   );
 
-  // Sync explicit opt-out / opt-in from agents.json `updater` key into unified daemon config.
-  await configureService(
-    'archive',
-    { autoUpdate: config.updater ? 'apply' : 'off' },
-    options.daemonOptions,
-  );
+  // Seed autoUpdate from agents.json on first registration, or honor an explicit agents.json
+  // opt-out, without clobbering an explicit `archive daemon auto-update off|check` override.
+  if (existingAutoUpdate === undefined || (!config.updater && existingAutoUpdate === 'apply')) {
+    await configureService(
+      'archive',
+      { autoUpdate: config.updater ? 'apply' : 'off' },
+      options.daemonOptions,
+    );
+  }
+
+  // Retire legacy separate updater/sync/local units (and stale route unit if router turned off)
+  // LAST, after the replacement units and coordinator are registered and loaded.
+  if (!options.daemonOptions?.skipOsUnits) {
+    const manager = options.daemonOptions?.osManager ?? createOsServiceManager();
+    if (!config.router) {
+      await manager.unloadUnit(ARCHIVE_ROUTE_LABEL, true).catch(() => {});
+    }
+    const deferSelfUpdater = Boolean(
+      options.selfUnloadLegacyUpdater && !options.daemonOptions?.osManager,
+    );
+    for (const label of ARCHIVE_LEGACY_LABELS) {
+      if (deferSelfUpdater && label === LEGACY_UPDATER_LABEL) continue;
+      await manager.unloadUnit(label, true).catch(() => {});
+    }
+    if (deferSelfUpdater) {
+      detachSelfUnloadLegacyUpdater();
+    }
+  }
 
   return registration;
 };
@@ -177,20 +230,39 @@ export const setArchiveAutoUpdate = async (
 };
 
 /**
- * Migrates a machine still running the legacy `com.inixiative.archive.update` unit onto
- * `@inixiative/daemon` (installing `collect`/`route` on the stamped launcher, registering the
- * coordinator, and unloading legacy units). No-op when `agents.json` is absent or an Archive
- * daemon manifest already exists.
+ * Migrates a machine still running any legacy `com.inixiative.archive.{update,local,sync}` unit
+ * onto `@inixiative/daemon` (installing `collect`/`route` + coordinator first, then retiring the
+ * legacy units). Gated on legacy unit presence so uninstalled or `agents.json`-only machines are
+ * never resurrected and partial failures retry cleanly.
  */
 export const migrateLegacyArchiveUpdater = async (
   options: { readonly home?: string; readonly daemonOptions?: DaemonOptions } = {},
 ): Promise<boolean> => {
   const home = resolve(options.home ?? defaultHome());
-  if (existsSync(serviceManifestPath('archive', options.daemonOptions))) return false;
   const agents = readAgents(join(home, 'agents.json'));
   if (!agents) return false;
+  if (options.daemonOptions?.skipOsUnits) return false;
+
+  const manager = options.daemonOptions?.osManager ?? createOsServiceManager();
+  let hasLegacyUnit = false;
+  for (const label of ARCHIVE_LEGACY_LABELS) {
+    if (await manager.isLoaded(label).catch(() => false)) {
+      hasLegacyUnit = true;
+      break;
+    }
+    if (!options.daemonOptions?.osManager) {
+      const unitFile = legacyUnitFilePath(label);
+      if (unitFile && existsSync(unitFile)) {
+        hasLegacyUnit = true;
+        break;
+      }
+    }
+  }
+  if (!hasLegacyUnit) return false;
+
   await installArchiveDaemon(agents, {
     home,
+    selfUnloadLegacyUpdater: true,
     ...(options.daemonOptions ? { daemonOptions: options.daemonOptions } : {}),
   });
   return true;

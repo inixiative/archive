@@ -299,16 +299,21 @@ export async function runCli(
             if (lastNotice !== line) console.error(line);
             lastNotice = line;
           } else lastNotice = undefined;
-          // Migrate machines still running the legacy `com.inixiative.archive.update` unit onto
-          // `@inixiative/daemon` (installing collect/route + coordinator and retiring legacy units).
           if (
             !v['dry-run'] &&
             isGlobalBunInstall() &&
             (process.platform === 'darwin' || process.platform === 'linux')
           ) {
-            migrated = await migrateLegacyArchiveUpdater({ home, daemonOptions }).catch(
-              () => false,
-            );
+            try {
+              migrated = await migrateLegacyArchiveUpdater({ home, daemonOptions });
+            } catch (migrationError) {
+              console.error(
+                JSON.stringify({
+                  update: 'migrate-failed',
+                  error: (migrationError as Error).message,
+                }),
+              );
+            }
           }
         } catch (error) {
           if (!v.watch) throw error;

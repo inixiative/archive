@@ -23,8 +23,6 @@ await runUnitSupervisor({
   unitId: mode,
   isPrimaryUnit: mode === 'collect',
   source,
-  // Follower mode: the coordinator daemon (`com.inixiative.daemon`) checks blessed versions and
-  // signals `collect` via trigger file so Archive runs its Docker server-first `applyUpdate`.
   pollUpdates: false,
   readyAfterMs: 5_000,
   // Reconcile any server-behind-CLI skew on collect boot (e.g. if Docker Desktop was off earlier).
@@ -45,8 +43,7 @@ await runUnitSupervisor({
         },
       }
     : {}),
-  // Run server-first migration-guarded Docker upgrade in BOTH collect and route modes so even a
-  // held route unit never stages a newer CLI without upgrading the local server first.
+  // Server-first migration-guarded Docker upgrade before staging a new CLI release.
   applyUpdate: async ({ target, current, build }) => {
     const serverResult = await upgradeLocalComposeServer({
       home,
