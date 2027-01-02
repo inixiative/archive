@@ -719,15 +719,12 @@ export function importTranscriptLines(
     ) {
       const content = chorusHookBlocks(row.attachment.content);
       if (content.length > 0) {
-        const hookEvent = text(row.attachment.hookEvent);
-        const hookName = text(row.attachment.hookName);
-        const toolUseID = text(row.attachment.toolUseID);
         add(
           'event',
           JSON.stringify({
-            ...(hookEvent ? { hookEvent } : {}),
-            ...(hookName ? { hookName } : {}),
-            ...(toolUseID ? { toolUseID } : {}),
+            hookEvent: text(row.attachment.hookEvent),
+            hookName: text(row.attachment.hookName),
+            toolUseID: text(row.attachment.toolUseID),
             content,
           }),
           'hook',
