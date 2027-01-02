@@ -5,7 +5,13 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { fetchActiveReleaseEntry, fetchReleaseState, isSemver } from '@inixiative/daemon';
+import {
+  type DaemonOptions,
+  fetchActiveReleaseEntry,
+  fetchReleaseState,
+  isSemver,
+  runServiceDaemonCli,
+} from '@inixiative/daemon';
 import {
   agentStatus,
   collectionGroups,
@@ -46,7 +52,12 @@ import {
   setPersonalSpans,
   setPublish,
 } from './config';
-import { installArchiveDaemon, setArchiveAutoUpdate, uninstallArchiveDaemon } from './daemon';
+import {
+  installArchiveDaemon,
+  migrateLegacyArchiveUpdater,
+  setArchiveAutoUpdate,
+  uninstallArchiveDaemon,
+} from './daemon';
 import { stampedRun } from './exemption';
 import { isTranscriptSource, type TranscriptSource } from './import';
 import { importTranscriptFile } from './import-file';
@@ -83,7 +94,16 @@ export interface RollingLoopControl {
   readonly isDraining?: () => boolean;
 }
 
-export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingLoopControl) {
+export async function runCli(
+  args = Bun.argv.slice(2),
+  rollingControl?: RollingLoopControl,
+  daemonOptions?: DaemonOptions,
+) {
+  if (args[0] === 'daemon') {
+    const code = await runServiceDaemonCli('archive', args.slice(1), daemonOptions);
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
   const { values: v, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -168,16 +188,19 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
     watch: boolean,
     step: () => Promise<number | undefined>,
     onFinally?: () => Promise<void> | void,
+    shouldStop?: () => boolean,
   ) => {
     let stopped = false;
     const stop = () => {
       stopped = true;
     };
+    const isStopped = () =>
+      stopped || Boolean(rollingControl?.isDraining?.()) || Boolean(shouldStop?.());
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
       do {
-        if (rollingControl?.isDraining?.()) break;
+        if (isStopped()) break;
         rollingControl?.onCycleChange?.(true);
         let waitSeconds: number | undefined;
         try {
@@ -185,19 +208,13 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
         } finally {
           rollingControl?.onCycleChange?.(false);
         }
-        if (rollingControl?.isDraining?.()) break;
+        if (isStopped()) break;
         if (
           watch &&
-          (
-            await waitWatchInterval(
-              waitSeconds,
-              () => stopped || Boolean(rollingControl?.isDraining?.()),
-              { startedVersion },
-            )
-          ).versionChanged
+          (await waitWatchInterval(waitSeconds, isStopped, { startedVersion })).versionChanged
         )
           break;
-      } while (watch && !stopped && !rollingControl?.isDraining?.());
+      } while (watch && !isStopped());
     } finally {
       await onFinally?.();
       process.removeListener('SIGINT', stop);
@@ -209,8 +226,9 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
   const command = positionals[0];
   if (v.help || !command) {
     process.stdout.write(
-      'Archive: init | up | down | pull | update | serve | setup | pair | connect | preview | import | collect | repair | list | export | instructions | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents\n' +
+      'Archive: init | up | down | pull | update | serve | setup | pair | connect | preview | import | collect | repair | list | export | instructions | tag | tags | suggest | route | routes | sync | search | settings | maintenance | organizations | agents | daemon\n' +
         'up | down | pull   (the local Archive: bundled compose.yaml with Postgres, data in --home)\n' +
+        'daemon <status|enable|disable|pause|resume|restart|update|auto-update|logs>   (manage Archive’s background daemon service)\n' +
         'update [--dry-run] [--watch]   (update a global Bun Archive install and its local Docker server to the latest npm release; --watch wakes hourly)\n' +
         "serve [--port 4700 --hostname 127.0.0.1] [--sync] [--keep-instructions]   (DATABASE_URL; token from ARCHIVE_SERVER_TOKEN or --token-file; --keep-instructions is for this machine's own Archive, never a hosted one)\n" +
         'import --file PATH --source codex|claude-code|muse|antigravity|chatgpt --project-id ID [--tag TAG]\n' +
@@ -268,21 +286,44 @@ export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingL
   }
   if (command === 'update') {
     let lastNotice: string | undefined;
-    await watchLoop(3600, Boolean(v.watch), async () => {
-      try {
-        const result = await runUpdate({ home, dryRun: v['dry-run'] });
-        if (!v.watch || result.updated) output(result);
-        else if (result.reason === 'previously-failed' || result.reason === 'locked') {
-          const line = JSON.stringify({ update: result.reason, latest: result.latest });
-          if (lastNotice !== line) console.error(line);
-          lastNotice = line;
-        } else lastNotice = undefined;
-      } catch (error) {
-        if (!v.watch) throw error;
-        console.error(JSON.stringify({ update: 'failed', error: (error as Error).message }));
-      }
-      return undefined;
-    });
+    let migrated = false;
+    await watchLoop(
+      3600,
+      Boolean(v.watch),
+      async () => {
+        try {
+          const result = await runUpdate({ home, dryRun: v['dry-run'] });
+          if (!v.watch || result.updated) output(result);
+          else if (result.reason === 'previously-failed' || result.reason === 'locked') {
+            const line = JSON.stringify({ update: result.reason, latest: result.latest });
+            if (lastNotice !== line) console.error(line);
+            lastNotice = line;
+          } else lastNotice = undefined;
+          if (
+            !v['dry-run'] &&
+            isGlobalBunInstall() &&
+            (process.platform === 'darwin' || process.platform === 'linux')
+          ) {
+            try {
+              migrated = await migrateLegacyArchiveUpdater({ home, daemonOptions });
+            } catch (migrationError) {
+              console.error(
+                JSON.stringify({
+                  update: 'migrate-failed',
+                  error: (migrationError as Error).message,
+                }),
+              );
+            }
+          }
+        } catch (error) {
+          if (!v.watch) throw error;
+          console.error(JSON.stringify({ update: 'failed', error: (error as Error).message }));
+        }
+        return undefined;
+      },
+      undefined,
+      () => migrated,
+    );
     return;
   }
   const databaseUrl = () => {

@@ -1,15 +1,17 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OsServiceManager, OsUnitSpec } from '@inixiative/daemon';
 import { fetchDaemonStatus } from '@inixiative/daemon';
-import { type AgentRunner, ROUTER_WAKE_LIMIT } from '../src/agents';
+import { type AgentRunner, ROUTER_WAKE_LIMIT, writeAgents } from '../src/agents';
+import { runCli } from '../src/cli';
 import {
   ARCHIVE_COLLECT_LABEL,
   ARCHIVE_LEGACY_LABELS,
   ARCHIVE_ROUTE_LABEL,
   installArchiveDaemon,
+  migrateLegacyArchiveUpdater,
   setArchiveAutoUpdate,
   uninstallArchiveDaemon,
 } from '../src/daemon';
@@ -29,20 +31,25 @@ afterEach(() => {
 const makeMemoryManager = (): OsServiceManager & {
   loaded: Map<string, OsUnitSpec>;
   unloaded: string[];
+  events: string[];
 } => {
   const loaded = new Map<string, OsUnitSpec>();
   const unloaded: string[] = [];
+  const events: string[] = [];
   return {
     loaded,
     unloaded,
+    events,
     isLoaded: async (label) => loaded.has(label),
     pidOf: async (label) => (loaded.has(label) ? 7777 : null),
     installUnit: async (unit) => {
+      events.push(`install:${unit.label}`);
       const existed = loaded.has(unit.label);
       loaded.set(unit.label, unit);
       return { changed: !existed, path: `/mock/${unit.label}` };
     },
     unloadUnit: async (label) => {
+      events.push(`unload:${label}`);
       unloaded.push(label);
       loaded.delete(label);
     },
@@ -66,6 +73,7 @@ describe('Archive @inixiative/daemon adoption', () => {
       },
     );
     expect(reg.enabled).toBe(true);
+    expect(reg.manifest.staging).toBe('app');
     expect(osManager.loaded.has(ARCHIVE_COLLECT_LABEL)).toBe(true);
     expect(osManager.loaded.has(ARCHIVE_ROUTE_LABEL)).toBe(true);
     for (const legacy of ARCHIVE_LEGACY_LABELS) {
@@ -201,5 +209,64 @@ describe('Archive @inixiative/daemon adoption', () => {
     ).rejects.toThrow('not rolling back to 0.39.0');
     // Only one `up` call (no rollback `up` after forward migration).
     expect(calledArgs.filter((a) => a.includes('up'))).toHaveLength(1);
+  });
+
+  test('migrateLegacyArchiveUpdater gates on legacy unit presence, registers before retiring, and archive daemon auto-update survives agents install', async () => {
+    const daemonHomeDir = makeTemp('daemon-migrate-');
+    const archiveHome = makeTemp('archive-migrate-');
+    const osManager = makeMemoryManager();
+    const daemonOptions = { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' };
+
+    // No agents.json -> no-op
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(false);
+
+    // agents.json present, but NO legacy unit loaded (e.g. after agents uninstall) -> no-op!
+    writeAgents(join(archiveHome, 'agents.json'), { collectors: [], updater: {} });
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(false);
+    expect(osManager.loaded.size).toBe(0);
+
+    // Simulate legacy updater unit loaded -> migrates, installing collect BEFORE unloading legacy updater
+    osManager.loaded.set(ARCHIVE_LEGACY_LABELS[0], {
+      label: ARCHIVE_LEGACY_LABELS[0],
+      description: ARCHIVE_LEGACY_LABELS[0],
+      programArguments: ['/bun', 'cli.ts', 'update', '--watch'],
+      workingDirectory: archiveHome,
+      stdoutPath: '/tmp/out',
+      stderrPath: '/tmp/err',
+      priority: 'background',
+      throttleSeconds: 30,
+      env: {},
+    });
+
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(true);
+    expect(osManager.loaded.has(ARCHIVE_COLLECT_LABEL)).toBe(true);
+    expect(osManager.loaded.has(ARCHIVE_LEGACY_LABELS[0])).toBe(false);
+    expect(osManager.events.indexOf(`install:${ARCHIVE_COLLECT_LABEL}`)).toBeLessThan(
+      osManager.events.indexOf(`unload:${ARCHIVE_LEGACY_LABELS[0]}`),
+    );
+
+    // Second call is a no-op because legacy units are gone
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(false);
+
+    // `archive daemon auto-update off` persists across a subsequent `agents install`
+    const out: string[] = [];
+    const logSpy = spyOn(console, 'log').mockImplementation((line) => {
+      out.push(`${String(line)}\n`);
+    });
+    try {
+      await runCli(['daemon', 'auto-update', 'off'], undefined, daemonOptions);
+      await installArchiveDaemon(
+        { collectors: [], updater: {} },
+        { home: archiveHome, daemonOptions },
+      );
+      out.length = 0;
+      await runCli(['daemon', 'status', '--json'], undefined, daemonOptions);
+      const statuses = JSON.parse(out.join('')) as Array<{ id: string; autoUpdate: string }>;
+      expect(statuses).toHaveLength(1);
+      expect(statuses[0]?.id).toBe('archive');
+      expect(statuses[0]?.autoUpdate).toBe('off');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });
