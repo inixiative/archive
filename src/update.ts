@@ -71,7 +71,7 @@ function clearFailedUpdate(home: string) {
 }
 
 /** True only when `cliPath` lives inside Bun's global install tree, never a checkout or dependency copy. */
-function isGlobalBunInstall(
+export function isGlobalBunInstall(
   cliPath = packageCliPath(),
   bunInstallDir = process.env.BUN_INSTALL ?? join(homedir(), '.bun'),
 ) {
@@ -276,6 +276,172 @@ export async function waitWatchInterval(
   return { versionChanged: false };
 }
 
+export interface UpgradeLocalComposeOptions {
+  readonly home: string;
+  readonly targetVersion: string;
+  readonly currentVersion: string;
+  readonly cliPath?: string;
+  readonly execPath?: string;
+  readonly run?: AgentRunner;
+}
+
+export function reapplyLocalComposeServer(options: {
+  home: string;
+  targetVersion: string;
+  run?: AgentRunner;
+  execPath?: string;
+  cliPath?: string;
+}): void {
+  const home = resolve(options.home);
+  const run = options.run ?? spawnRunner;
+  const execPath = options.execPath ?? process.execPath;
+  const cliPath = options.cliPath ?? packageCliPath();
+  const reapply = run([execPath, cliPath, 'up', '--home', home], {
+    env: { ARCHIVE_VERSION: options.targetVersion },
+    timeoutMs: SUBPROCESS_TIMEOUT_MS,
+  });
+  if (reapply.code) {
+    throw new Error(
+      `Re-applying compose for ${options.targetVersion} failed${reapply.stderr.trim() ? `: ${reapply.stderr.trim()}` : ''}`,
+    );
+  }
+}
+
+/**
+ * Shared server-upgrade step with migration-guarded rollback (never rolls back across a forward
+ * DB migration or kills a still-starting container). Caller holds the update lock.
+ */
+function performLocalComposeServerUpgrade(options: {
+  home: string;
+  targetVersion: string;
+  currentVersion: string;
+  priorServerVersion: string;
+  composeFile: string;
+  run: AgentRunner;
+  execPath: string;
+  cliPath: string;
+}): void {
+  const {
+    home,
+    targetVersion,
+    currentVersion,
+    priorServerVersion,
+    composeFile,
+    run,
+    execPath,
+    cliPath,
+  } = options;
+  const archive = (args: string[], env?: Record<string, string>) =>
+    run([execPath, cliPath, ...args, '--home', home], { env, timeoutMs: SUBPROCESS_TIMEOUT_MS });
+  const migrationsBefore = readAppliedMigrationCount(run, composeFile, home, currentVersion);
+
+  const pull = archive(['pull'], { ARCHIVE_VERSION: targetVersion });
+  if (pull.code) {
+    throw new Error(
+      `Pulling Archive image ${targetVersion} failed${pull.stderr.trim() ? `: ${pull.stderr.trim()}` : ''}`,
+    );
+  }
+  const up = archive(['up'], { ARCHIVE_VERSION: targetVersion });
+  const postServer = inspectLocalComposeServer(run, composeFile, home, targetVersion);
+  if (
+    up.code !== 0 ||
+    !postServer.probed ||
+    !postServer.healthy ||
+    postServer.version !== targetVersion
+  ) {
+    const detail =
+      up.code !== 0
+        ? up.stderr.trim() || `exit ${up.code}`
+        : !postServer.probed
+          ? 'could not inspect container status'
+          : postServer.healthy
+            ? `running image ${postServer.version ?? 'unknown'} instead of ${targetVersion}`
+            : 'container did not become healthy';
+    // Fail closed: roll back only with positive evidence the container stopped and no migration ran.
+    if (!postServer.probed || postServer.running) {
+      throw new Error(
+        `Archive ${targetVersion} did not become healthy (${detail}); leaving container untouched`,
+      );
+    }
+    const migrationsAfter = readAppliedMigrationCount(run, composeFile, home, targetVersion);
+    if (
+      migrationsBefore === undefined ||
+      migrationsAfter === undefined ||
+      migrationsAfter !== migrationsBefore
+    ) {
+      throw new Error(
+        `Archive ${targetVersion} did not come up healthy (${detail}) and database migration state could not be confirmed unchanged; not rolling back to ${priorServerVersion}`,
+      );
+    }
+    const restored =
+      archive(['up'], { ARCHIVE_VERSION: priorServerVersion }).code === 0 &&
+      inspectLocalComposeServer(run, composeFile, home, priorServerVersion).healthy;
+    if (restored) writeFailedUpdate(home, targetVersion);
+    throw new Error(
+      `Archive ${targetVersion} did not come up healthy (${detail})${restored ? `; restored ${priorServerVersion}` : `; restoring ${priorServerVersion} also failed`}`,
+    );
+  }
+}
+
+/**
+ * Upgrades the local Docker compose Archive server to `targetVersion` before `@inixiative/daemon`
+ * stages a new CLI release. Honors `update.failed` bounce-loop protection and migration-guarded
+ * rollback protections. No-op when the configured server is non-loopback or already current.
+ */
+export async function upgradeLocalComposeServer(
+  options: UpgradeLocalComposeOptions,
+): Promise<{ updated: boolean; priorVersion?: string }> {
+  const home = resolve(options.home);
+  const run = options.run ?? spawnRunner;
+  const execPath = options.execPath ?? process.execPath;
+  const cliPath = options.cliPath ?? packageCliPath();
+  const agents = readAgents(join(home, 'agents.json'));
+  const serverUrl = agents?.server?.url ?? DEFAULT_URL;
+  const composeFile = join(dirname(dirname(cliPath)), 'compose.yaml');
+  if (!isLoopbackHost(new URL(serverUrl).hostname)) return { updated: false };
+
+  if (options.targetVersion === readFailedUpdate(home)) {
+    throw new Error(
+      `Archive ${options.targetVersion} failed on a previous server upgrade attempt; skipping`,
+    );
+  }
+
+  const preServer = inspectLocalComposeServer(run, composeFile, home, options.currentVersion);
+  const priorServerVersion =
+    preServer.present &&
+    preServer.version &&
+    Bun.semver.order(options.targetVersion, preServer.version) > 0
+      ? preServer.version
+      : undefined;
+  if (preServer.present && !preServer.healthy) {
+    throw new Error(
+      `Local Archive container is not healthy (${preServer.version ?? 'unknown'}); skipping update`,
+    );
+  }
+  if (!priorServerVersion) return { updated: false };
+
+  const release = acquireUpdateLock(home);
+  if (!release) {
+    throw new Error('Archive update lock is held by another process');
+  }
+  try {
+    performLocalComposeServerUpgrade({
+      home,
+      targetVersion: options.targetVersion,
+      currentVersion: options.currentVersion,
+      priorServerVersion,
+      composeFile,
+      run,
+      execPath,
+      cliPath,
+    });
+    clearFailedUpdate(home);
+    return { updated: true, priorVersion: priorServerVersion };
+  } finally {
+    release();
+  }
+}
+
 /**
  * Updates a globally installed local Archive to the latest npm version and matching Docker image.
  * Brings the compose server up on `latest` before updating the CLI, reconciles server-behind-CLI
@@ -326,56 +492,17 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
   const release = acquireUpdateLock(home);
   if (!release) return { version, latest, updated: false, reason: 'locked' };
   try {
-    const archive = (args: string[], env?: Record<string, string>) =>
-      run([execPath, cliPath, ...args, '--home', home], { env, timeoutMs: SUBPROCESS_TIMEOUT_MS });
-
     if (priorServerVersion) {
-      const migrationsBefore = readAppliedMigrationCount(run, composeFile, home, version);
-
-      const pull = archive(['pull'], { ARCHIVE_VERSION: latest });
-      if (pull.code)
-        throw new Error(
-          `Pulling Archive image ${latest} failed${pull.stderr.trim() ? `: ${pull.stderr.trim()}` : ''}`,
-        );
-
-      const up = archive(['up'], { ARCHIVE_VERSION: latest });
-      const postServer = inspectLocalComposeServer(run, composeFile, home, latest);
-      if (
-        up.code !== 0 ||
-        !postServer.probed ||
-        !postServer.healthy ||
-        postServer.version !== latest
-      ) {
-        const detail =
-          up.code !== 0
-            ? up.stderr.trim() || `exit ${up.code}`
-            : !postServer.probed
-              ? 'could not inspect container status'
-              : postServer.healthy
-                ? `running image ${postServer.version ?? 'unknown'} instead of ${latest}`
-                : 'container did not become healthy';
-        // Fail closed: roll back only with positive evidence the container stopped and no migration ran.
-        if (!postServer.probed || postServer.running)
-          throw new Error(
-            `Archive ${latest} did not become healthy (${detail}); leaving container untouched`,
-          );
-        const migrationsAfter = readAppliedMigrationCount(run, composeFile, home, latest);
-        if (
-          migrationsBefore === undefined ||
-          migrationsAfter === undefined ||
-          migrationsAfter !== migrationsBefore
-        )
-          throw new Error(
-            `Archive ${latest} did not come up healthy (${detail}) and database migration state could not be confirmed unchanged; not rolling back to ${priorServerVersion}`,
-          );
-        const restored =
-          archive(['up'], { ARCHIVE_VERSION: priorServerVersion }).code === 0 &&
-          inspectLocalComposeServer(run, composeFile, home, priorServerVersion).healthy;
-        if (restored) writeFailedUpdate(home, latest);
-        throw new Error(
-          `Archive ${latest} did not come up healthy (${detail})${restored ? `; restored ${priorServerVersion}` : `; restoring ${priorServerVersion} also failed`}`,
-        );
-      }
+      performLocalComposeServerUpgrade({
+        home,
+        targetVersion: latest,
+        currentVersion: version,
+        priorServerVersion,
+        composeFile,
+        run,
+        execPath,
+        cliPath,
+      });
     }
 
     if (cliNeedsUpdate) {
@@ -387,11 +514,7 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
           `Installing ${PACKAGE_NAME}@${latest} failed${install.stderr.trim() ? `: ${install.stderr.trim()}` : ''}`,
         );
       if (preServer.present && preServer.version) {
-        const reapplyCompose = archive(['up'], { ARCHIVE_VERSION: latest });
-        if (reapplyCompose.code)
-          throw new Error(
-            `Re-applying compose for ${latest} failed${reapplyCompose.stderr.trim() ? `: ${reapplyCompose.stderr.trim()}` : ''}`,
-          );
+        reapplyLocalComposeServer({ home, targetVersion: latest, run, execPath, cliPath });
       }
     }
 

@@ -328,7 +328,7 @@ test('setupArchive runs end-to-end happy path and is idempotent on re-run', asyn
       router: { concurrency: 4, limit: 50 },
     });
 
-    // Idempotent re-run when local Archive is already running, with openBrowser: false and non-darwin.
+    // Idempotent re-run when local Archive is already running, with openBrowser: false and unsupported platform.
     const second = await setupArchive(
       {
         kingdom: kingdom.url,
@@ -357,7 +357,7 @@ test('setupArchive runs end-to-end happy path and is idempotent on re-run', asyn
           installedConfigs.push(config);
           return { platform: 'darwin', dir: root, loaded: [], unchanged: [], removed: [] };
         },
-        platform: 'linux',
+        platform: 'win32',
         socketOptions: { pollMs: 10, retryBaseMs: 10_000 },
       },
     );
