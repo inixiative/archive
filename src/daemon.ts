@@ -8,6 +8,7 @@ import {
   type DaemonOptions,
   isSemver,
   registerService,
+  serviceManifestPath,
   type UnitManifestInput,
   unregisterService,
 } from '@inixiative/daemon';
@@ -16,6 +17,7 @@ import {
   agentUnits,
   defaultHome,
   packageCliPath,
+  readAgents,
   readPackageVersion,
 } from './agents';
 
@@ -147,6 +149,7 @@ export const installArchiveDaemon = async (
       id: 'archive',
       workingDirectory: home,
       source: { kind: 'npm', packageName: ARCHIVE_PACKAGE_NAME, versionFeed: 'config' },
+      staging: 'app',
       ...(pkg && !inManagedRelease ? { installedFallback: { id: pkg.version, dir: pkg.dir } } : {}),
       env: { ARCHIVE_HOME: home },
       extraPathEntries: installExtraPathEntries(),
@@ -171,6 +174,26 @@ export const setArchiveAutoUpdate = async (
   daemonOptions?: DaemonOptions,
 ): Promise<void> => {
   await configureService('archive', { autoUpdate: enabled ? 'apply' : 'off' }, daemonOptions);
+};
+
+/**
+ * Migrates a machine still running the legacy `com.inixiative.archive.update` unit onto
+ * `@inixiative/daemon` (installing `collect`/`route` on the stamped launcher, registering the
+ * coordinator, and unloading legacy units). No-op when `agents.json` is absent or an Archive
+ * daemon manifest already exists.
+ */
+export const migrateLegacyArchiveUpdater = async (
+  options: { readonly home?: string; readonly daemonOptions?: DaemonOptions } = {},
+): Promise<boolean> => {
+  const home = resolve(options.home ?? defaultHome());
+  if (existsSync(serviceManifestPath('archive', options.daemonOptions))) return false;
+  const agents = readAgents(join(home, 'agents.json'));
+  if (!agents) return false;
+  await installArchiveDaemon(agents, {
+    home,
+    ...(options.daemonOptions ? { daemonOptions: options.daemonOptions } : {}),
+  });
+  return true;
 };
 
 export const uninstallArchiveDaemon = async (

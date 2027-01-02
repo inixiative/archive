@@ -23,6 +23,9 @@ await runUnitSupervisor({
   unitId: mode,
   isPrimaryUnit: mode === 'collect',
   source,
+  // Follower mode: the coordinator daemon (`com.inixiative.daemon`) checks blessed versions and
+  // signals `collect` via trigger file so Archive runs its Docker server-first `applyUpdate`.
+  pollUpdates: false,
   readyAfterMs: 5_000,
   // Reconcile any server-behind-CLI skew on collect boot (e.g. if Docker Desktop was off earlier).
   ...(mode === 'collect' && pkg

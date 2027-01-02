@@ -1,15 +1,17 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OsServiceManager, OsUnitSpec } from '@inixiative/daemon';
 import { fetchDaemonStatus } from '@inixiative/daemon';
-import { type AgentRunner, ROUTER_WAKE_LIMIT } from '../src/agents';
+import { type AgentRunner, ROUTER_WAKE_LIMIT, writeAgents } from '../src/agents';
+import { runCli } from '../src/cli';
 import {
   ARCHIVE_COLLECT_LABEL,
   ARCHIVE_LEGACY_LABELS,
   ARCHIVE_ROUTE_LABEL,
   installArchiveDaemon,
+  migrateLegacyArchiveUpdater,
   setArchiveAutoUpdate,
   uninstallArchiveDaemon,
 } from '../src/daemon';
@@ -66,6 +68,7 @@ describe('Archive @inixiative/daemon adoption', () => {
       },
     );
     expect(reg.enabled).toBe(true);
+    expect(reg.manifest.staging).toBe('app');
     expect(osManager.loaded.has(ARCHIVE_COLLECT_LABEL)).toBe(true);
     expect(osManager.loaded.has(ARCHIVE_ROUTE_LABEL)).toBe(true);
     for (const legacy of ARCHIVE_LEGACY_LABELS) {
@@ -201,5 +204,53 @@ describe('Archive @inixiative/daemon adoption', () => {
     ).rejects.toThrow('not rolling back to 0.39.0');
     // Only one `up` call (no rollback `up` after forward migration).
     expect(calledArgs.filter((a) => a.includes('up'))).toHaveLength(1);
+  });
+
+  test('migrateLegacyArchiveUpdater installs daemon once and archive daemon subcommand manages archive', async () => {
+    const daemonHomeDir = makeTemp('daemon-migrate-');
+    const archiveHome = makeTemp('archive-migrate-');
+    const osManager = makeMemoryManager();
+    const daemonOptions = { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' };
+
+    // No agents.json -> no-op
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(false);
+
+    // Seed agents.json + simulate legacy updater unit loaded
+    writeAgents(join(archiveHome, 'agents.json'), { collectors: [], updater: {} });
+    osManager.loaded.set(ARCHIVE_LEGACY_LABELS[0], {
+      label: ARCHIVE_LEGACY_LABELS[0],
+      description: ARCHIVE_LEGACY_LABELS[0],
+      programArguments: ['/bun', 'cli.ts', 'update', '--watch'],
+      workingDirectory: archiveHome,
+      stdoutPath: '/tmp/out',
+      stderrPath: '/tmp/err',
+      priority: 'background',
+      throttleSeconds: 30,
+      env: {},
+    });
+
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(true);
+    expect(osManager.loaded.has(ARCHIVE_COLLECT_LABEL)).toBe(true);
+    expect(osManager.loaded.has(ARCHIVE_LEGACY_LABELS[0])).toBe(false);
+
+    // Second call is an idempotent no-op because the manifest now exists
+    expect(await migrateLegacyArchiveUpdater({ home: archiveHome, daemonOptions })).toBe(false);
+
+    // `archive daemon` subcommand talks to the same unified daemon config
+    const out: string[] = [];
+    const logSpy = spyOn(console, 'log').mockImplementation((line) => {
+      out.push(`${String(line)}\n`);
+    });
+    try {
+      await runCli(['daemon', 'auto-update', 'off'], undefined, daemonOptions);
+      out.length = 0;
+      await runCli(['daemon', 'status', '--json'], undefined, daemonOptions);
+      const statuses = JSON.parse(out.join('')) as Array<{ id: string; autoUpdate: string }>;
+      expect(statuses).toHaveLength(1);
+      expect(statuses[0]?.id).toBe('archive');
+      expect(statuses[0]?.autoUpdate).toBe('off');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });
