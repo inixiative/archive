@@ -7,6 +7,7 @@
       "dependencies": {
         "@bufbuild/protobuf": "2.17.0",
         "@inixiative/agent-session": "^0.39.1",
+        "@inixiative/daemon": "^0.1.0",
         "@inixiative/secret-scratch": "^0.1.2",
         "@inixiative/signet": "^0.38.5",
         "@prisma/client": "^6.6.0",
@@ -101,6 +102,8 @@
     "@inixiative/agent-session": ["@inixiative/agent-session@0.39.1", "", { "dependencies": { "@inixiative/json-rules": "^4.20.0", "@inixiative/secret-scratch": "^0.1.2", "@muse-code/sdk": "1.5.5", "zod": "4.6.7" } }, "sha512-Gx/58peLkSQJJFQJ5pqJD2+6ywExcC7Rr0ApVUAN2IVtgoZV8Jbbc5FJfgfV0NC9FNpdIgMAQr6/PYEmYzAlmA=="],
 
     "@inixiative/config": ["@inixiative/config@0.5.390", "", { "peerDependencies": { "@biomejs/biome": ">=2.5.0", "tsup": ">=8.5.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@biomejs/biome", "tsup", "typescript"], "bin": { "inixiative-config": "dist/cli.js" } }, "sha512-BdHdHs47JhL5eNPTYFvN+kyD1djrksO0Mu6DElGJgwQY2VXtfiWn0srr6ZU0fusq0j2Z/eiQQfe7T/KPakuwyw=="],
+
+    "@inixiative/daemon": ["@inixiative/daemon@0.1.0", "", { "dependencies": { "zod": "^4.3.6" }, "bin": { "daemon": "dist/cli.js" } }, "sha512-uKLvPa1znpGzVCUZcoKWuuJS8hN1a3+DDDPAgBFKupKh4YYDbb2b9p5Jpi5RI0pUwNhTW37ZOWCU25uObEFrtA=="],
 
     "@inixiative/field-map": ["@inixiative/field-map@0.4.1", "", { "bin": { "field-map": "dist/cli.js" } }, "sha512-zSCmunl6X3dmwcIKgLTv3P1VybOHdNfQzSmUHPjUFdm7aSIIo47+Bnbag+fnvJNebYfcORYxPz+swxW+VqHvwg=="],
 

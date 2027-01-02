@@ -1,19 +1,19 @@
 #!/usr/bin/env bun
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { fetchActiveReleaseEntry } from '@inixiative/daemon';
 import {
   agentStatus,
   collectionGroups,
   defaultHistoryDirectory,
   defaultHome,
-  installAgents,
   machineProjectMap,
   readAgents,
   readPackageVersion,
-  uninstallAgents,
   upsertCollector,
   writeAgents,
 } from './agents';
@@ -46,6 +46,7 @@ import {
   setPersonalSpans,
   setPublish,
 } from './config';
+import { installArchiveDaemon, setArchiveAutoUpdate, uninstallArchiveDaemon } from './daemon';
 import { stampedRun } from './exemption';
 import { isTranscriptSource, type TranscriptSource } from './import';
 import { importTranscriptFile } from './import-file';
@@ -77,7 +78,12 @@ export function migrate(databaseUrl: string) {
 const HEARTBEAT_MS = 60 * 60_000;
 const omitMs = ({ ms: _, ...result }: CollectResult & { ms: number }) => result;
 
-export async function runCli(args = Bun.argv.slice(2)) {
+export interface RollingLoopControl {
+  readonly onCycleChange?: (active: boolean) => void;
+  readonly isDraining?: () => boolean;
+}
+
+export async function runCli(args = Bun.argv.slice(2), rollingControl?: RollingLoopControl) {
   const { values: v, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -171,13 +177,27 @@ export async function runCli(args = Bun.argv.slice(2)) {
     process.once('SIGTERM', stop);
     try {
       do {
-        const waitSeconds = (await step()) ?? seconds;
+        if (rollingControl?.isDraining?.()) break;
+        rollingControl?.onCycleChange?.(true);
+        let waitSeconds: number | undefined;
+        try {
+          waitSeconds = (await step()) ?? seconds;
+        } finally {
+          rollingControl?.onCycleChange?.(false);
+        }
+        if (rollingControl?.isDraining?.()) break;
         if (
           watch &&
-          (await waitWatchInterval(waitSeconds, () => stopped, { startedVersion })).versionChanged
+          (
+            await waitWatchInterval(
+              waitSeconds,
+              () => stopped || Boolean(rollingControl?.isDraining?.()),
+              { startedVersion },
+            )
+          ).versionChanged
         )
           break;
-      } while (watch && !stopped);
+      } while (watch && !stopped && !rollingControl?.isDraining?.());
     } finally {
       await onFinally?.();
       process.removeListener('SIGINT', stop);
@@ -565,15 +585,19 @@ export async function runCli(args = Bun.argv.slice(2)) {
       );
     } else if (action === 'updater') {
       const { updater: _, ...rest } = base;
-      output(writeAgents(file, positionals[2] === 'off' ? rest : { ...rest, updater: {} }));
+      const off = positionals[2] === 'off';
+      await setArchiveAutoUpdate(!off).catch(() => {});
+      output(writeAgents(file, off ? rest : { ...rest, updater: {} }));
     } else if (action === 'server') {
       if (!v.url) throw new Error('agents server requires --url');
       output(writeAgents(file, { ...base, server: { url: v.url } }));
     } else if (action === 'install') {
       if (!current) throw new Error('No agents.json; declare agents first');
-      output(installAgents(current, { home }));
-    } else if (action === 'uninstall') output(uninstallAgents({ home }));
-    else if (action === 'status') output(agentStatus(current, { home }));
+      output(await installArchiveDaemon(current, { home }));
+    } else if (action === 'uninstall') {
+      await uninstallArchiveDaemon();
+      output({ removed: ['archive'] });
+    } else if (action === 'status') output(agentStatus(current, { home }));
     else throw new Error('Unknown agents command; use --help');
     return;
   }
@@ -974,7 +998,18 @@ export async function runCli(args = Bun.argv.slice(2)) {
   } else throw new Error('Unknown command; use --help');
 }
 
-if (import.meta.main)
+if (import.meta.main) {
+  if (process.env.ARCHIVE_DELEGATED !== '1' && !process.env.INIXIATIVE_DAEMON_RELEASE_DIR) {
+    const activeEntry = fetchActiveReleaseEntry('archive', 'src/cli.ts');
+    const currentEntry = resolve(fileURLToPath(import.meta.url));
+    if (activeEntry && resolve(activeEntry) !== currentEntry) {
+      const delegated = spawnSync(process.execPath, [activeEntry, ...process.argv.slice(2)], {
+        stdio: 'inherit',
+        env: { ...process.env, ARCHIVE_DELEGATED: '1' },
+      });
+      process.exit(delegated.status ?? 1);
+    }
+  }
   runCli().catch((error) => {
     console.error(
       process.env.ARCHIVE_DEBUG
@@ -985,3 +1020,4 @@ if (import.meta.main)
     );
     process.exitCode = 1;
   });
+}

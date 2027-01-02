@@ -5,10 +5,10 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
+  type AgentHostOptions,
   type AgentsConfig,
   defaultHistoryDirectory,
   defaultHome,
-  installAgents,
   readAgents,
   readPackageVersion,
   upsertCollector,
@@ -29,6 +29,7 @@ import {
   setOrganization,
   setPublish,
 } from './config';
+import { installArchiveDaemon } from './daemon';
 import { isTranscriptSource, type TranscriptSource } from './import';
 import { existingPairedCredential, pairingRequest, pairWithKingdom } from './kingdom';
 import { ArchiveClient, type ArchiveLibrary, DEFAULT_URL } from './remote';
@@ -99,7 +100,7 @@ export interface SetupArchiveDeps {
   confirmOwner?: (owner: { ownerName: string | null; owner: unknown }) => Promise<boolean>;
   confirmCapture?: (prompt: CaptureConsentPrompt) => Promise<boolean>;
   historyDirectory?: (source: TranscriptSource) => string;
-  installAgents?: typeof installAgents;
+  installAgents?: (config: AgentsConfig, options?: AgentHostOptions) => unknown | Promise<unknown>;
   platform?: NodeJS.Platform;
   socketOptions?: { pollMs?: number; retryBaseMs?: number; authTimeoutMs?: number };
 }
@@ -532,7 +533,7 @@ function wireRoutingConfig(options: {
   return { destination, publish, published: true };
 }
 
-function wireProjectAgents(options: {
+async function wireProjectAgents(options: {
   home: string;
   agentsFile: string;
   projectId: string;
@@ -581,9 +582,13 @@ function wireProjectAgents(options: {
   const savedAgents = writeAgents(options.agentsFile, nextAgents);
 
   const platform = options.deps.platform ?? process.platform;
-  const agentsInstalled = options.install && platform === 'darwin';
+  const agentsInstalled = options.install && (platform === 'darwin' || platform === 'linux');
   if (agentsInstalled) {
-    (options.deps.installAgents ?? installAgents)(savedAgents, { home: options.home });
+    if (options.deps.installAgents) {
+      await options.deps.installAgents(savedAgents, { home: options.home });
+    } else {
+      await installArchiveDaemon(savedAgents, { home: options.home });
+    }
   }
   return { collectors: collectorNames, routerEnabled: true, agentsInstalled };
 }
@@ -591,7 +596,7 @@ function wireProjectAgents(options: {
 /**
  * One-command Archive setup: runs preflight checks, ensures the local Archive is up, pairs with
  * Kingdom, requests explicit capture consent, wires organization/destination/scoped publishing,
- * configures collectors and router, and installs agents on macOS.
+ * configures collectors and router, and installs background daemon units on macOS and Linux.
  */
 export async function setupArchive(
   input: SetupArchiveInput,
@@ -708,7 +713,7 @@ export async function setupArchive(
     library,
     warnings,
   });
-  const { collectors, routerEnabled, agentsInstalled } = wireProjectAgents({
+  const { collectors, routerEnabled, agentsInstalled } = await wireProjectAgents({
     home,
     agentsFile,
     projectId,

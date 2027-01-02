@@ -1,6 +1,6 @@
 {
   "name": "@inixiative/archive",
-  "version": "0.39.5",
+  "version": "0.40.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -17,6 +17,7 @@
     "./exemption": "./src/exemption.ts",
     "./suggest": "./src/suggest.ts",
     "./agents": "./src/agents.ts",
+    "./daemon": "./src/daemon.ts",
     "./store": "./src/store.ts",
     "./remote": "./src/remote.ts",
     "./schemas": "./src/schemas.ts",
@@ -45,6 +46,7 @@
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
     "@inixiative/agent-session": "^0.39.1",
+    "@inixiative/daemon": "^0.1.0",
     "@inixiative/secret-scratch": "^0.1.2",
     "@inixiative/signet": "^0.38.5",
     "@prisma/client": "^6.6.0",

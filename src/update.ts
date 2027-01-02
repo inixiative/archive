@@ -276,6 +276,117 @@ export async function waitWatchInterval(
   return { versionChanged: false };
 }
 
+export interface UpgradeLocalComposeOptions {
+  readonly home: string;
+  readonly targetVersion: string;
+  readonly currentVersion: string;
+  readonly cliPath?: string;
+  readonly execPath?: string;
+  readonly run?: AgentRunner;
+}
+
+/**
+ * Brings the local Docker Compose Archive server up to `targetVersion`, preserving all
+ * migration-guarded rollback protections (never rolls back across a forward DB migration or
+ * kills a still-starting container). No-op when the configured server is non-loopback or not present.
+ */
+export async function upgradeLocalComposeServer(
+  options: UpgradeLocalComposeOptions,
+): Promise<{ updated: boolean; priorVersion?: string }> {
+  const home = resolve(options.home);
+  const run = options.run ?? spawnRunner;
+  const execPath = options.execPath ?? process.execPath;
+  const cliPath = options.cliPath ?? packageCliPath();
+  const agents = readAgents(join(home, 'agents.json'));
+  const serverUrl = agents?.server?.url ?? DEFAULT_URL;
+  const composeFile = join(dirname(dirname(cliPath)), 'compose.yaml');
+  if (!isLoopbackHost(new URL(serverUrl).hostname)) return { updated: false };
+
+  const preServer = inspectLocalComposeServer(run, composeFile, home, options.currentVersion);
+  const priorServerVersion =
+    preServer.present &&
+    preServer.version &&
+    Bun.semver.order(options.targetVersion, preServer.version) > 0
+      ? preServer.version
+      : undefined;
+  if (preServer.present && !preServer.healthy) {
+    throw new Error(
+      `Local Archive container is not healthy (${preServer.version ?? 'unknown'}); skipping update`,
+    );
+  }
+  if (!priorServerVersion) return { updated: false };
+
+  const release = acquireUpdateLock(home);
+  if (!release) {
+    throw new Error('Archive update lock is held by another process');
+  }
+  try {
+    const archive = (args: string[], env?: Record<string, string>) =>
+      run([execPath, cliPath, ...args, '--home', home], { env, timeoutMs: SUBPROCESS_TIMEOUT_MS });
+    const migrationsBefore = readAppliedMigrationCount(
+      run,
+      composeFile,
+      home,
+      options.currentVersion,
+    );
+
+    const pull = archive(['pull'], { ARCHIVE_VERSION: options.targetVersion });
+    if (pull.code) {
+      throw new Error(
+        `Pulling Archive image ${options.targetVersion} failed${pull.stderr.trim() ? `: ${pull.stderr.trim()}` : ''}`,
+      );
+    }
+    const up = archive(['up'], { ARCHIVE_VERSION: options.targetVersion });
+    const postServer = inspectLocalComposeServer(run, composeFile, home, options.targetVersion);
+    if (
+      up.code !== 0 ||
+      !postServer.probed ||
+      !postServer.healthy ||
+      postServer.version !== options.targetVersion
+    ) {
+      const detail =
+        up.code !== 0
+          ? up.stderr.trim() || `exit ${up.code}`
+          : !postServer.probed
+            ? 'could not inspect container status'
+            : postServer.healthy
+              ? `running image ${postServer.version ?? 'unknown'} instead of ${options.targetVersion}`
+              : 'container did not become healthy';
+      if (!postServer.probed || postServer.running) {
+        throw new Error(
+          `Archive ${options.targetVersion} did not become healthy (${detail}); leaving container untouched`,
+        );
+      }
+      const migrationsAfter = readAppliedMigrationCount(
+        run,
+        composeFile,
+        home,
+        options.targetVersion,
+      );
+      if (
+        migrationsBefore === undefined ||
+        migrationsAfter === undefined ||
+        migrationsAfter !== migrationsBefore
+      ) {
+        throw new Error(
+          `Archive ${options.targetVersion} did not come up healthy (${detail}) and database migration state could not be confirmed unchanged; not rolling back to ${priorServerVersion}`,
+        );
+      }
+      const restored =
+        archive(['up'], { ARCHIVE_VERSION: priorServerVersion }).code === 0 &&
+        inspectLocalComposeServer(run, composeFile, home, priorServerVersion).healthy;
+      if (restored) writeFailedUpdate(home, options.targetVersion);
+      throw new Error(
+        `Archive ${options.targetVersion} did not come up healthy (${detail})${restored ? `; restored ${priorServerVersion}` : `; restoring ${priorServerVersion} also failed`}`,
+      );
+    }
+    clearFailedUpdate(home);
+    return { updated: true, priorVersion: priorServerVersion };
+  } finally {
+    release();
+  }
+}
+
 /**
  * Updates a globally installed local Archive to the latest npm version and matching Docker image.
  * Brings the compose server up on `latest` before updating the CLI, reconciles server-behind-CLI
